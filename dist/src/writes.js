@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { canonicalizePath } from './util/paths.js';
+import { canonicalizeWritePath } from './util/paths.js';
 const EDIT_TOOLS = new Set([
     'write',
     'edit',
@@ -61,7 +61,7 @@ function firstGroup(match) {
 function absolutize(candidate) {
     const value = candidate.trim();
     return path.isAbsolute(value) || value.startsWith('~') || value.startsWith('file://')
-        ? canonicalizePath(value)
+        ? canonicalizeWritePath(value)
         : value;
 }
 /** Rejects device files, globs, flags, URLs and file descriptors. */
