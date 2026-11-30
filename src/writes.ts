@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { canonicalizePath } from './util/paths.js';
+import { canonicalizeWritePath } from './util/paths.js';
 import type { Provenance, TurnEvent } from './types.js';
 
 export interface FileWrite {
@@ -84,7 +84,7 @@ function firstGroup(match: RegExpMatchArray): string | undefined {
 function absolutize(candidate: string): string {
   const value = candidate.trim();
   return path.isAbsolute(value) || value.startsWith('~') || value.startsWith('file://')
-    ? canonicalizePath(value)
+    ? canonicalizeWritePath(value)
     : value;
 }
 

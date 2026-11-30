@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import zlib from 'node:zlib';
 import os from 'node:os';
@@ -600,14 +601,40 @@ const shellTurn = (command: string): TurnEvent => ({
   toolArgs: { CommandLine: command },
 });
 
+/**
+ * The rule the file ledger follows: the parent chain resolved through
+ * symlinks, the final component exactly as the command wrote it.
+ */
+const canonicalTarget = (target: string) => {
+  try {
+    return path.join(realpathSync(path.dirname(target)), path.basename(target));
+  } catch {
+    return target;
+  }
+};
+
 test('fileWrites picks up writes made through the shell', () => {
   const paths = (command: string) =>
     fileWrites(shellTurn(command)).map((write) => resolveWritePath(write, '/ws'));
 
-  assert.deepEqual(paths('echo hi > /tmp/out.txt'), ['/tmp/out.txt']);
-  assert.deepEqual(paths('cmd 2>&1 | tee -a /var/log/run.log'), ['/var/log/run.log']);
+  assert.deepEqual(paths('echo hi > /tmp/out.txt'), [canonicalTarget('/tmp/out.txt')]);
+  assert.deepEqual(paths('cmd 2>&1 | tee -a /var/log/run.log'), [canonicalTarget('/var/log/run.log')]);
   assert.deepEqual(paths('sed -i.bak "s/a/b/" docs/README.md'), ['/ws/docs/README.md']);
-  assert.deepEqual(paths("python3 -c \"Path('/tmp/x.json').write_text(s)\""), ['/tmp/x.json']);
+  assert.deepEqual(paths("python3 -c \"Path('/tmp/x.json').write_text(s)\""), [canonicalTarget('/tmp/x.json')]);
+});
+
+test('a recorded write path does not depend on whether the target exists yet', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '1session-write-'));
+  const target = path.join(dir, 'out.txt');
+  const paths = (command: string) => fileWrites(shellTurn(command)).map((write) => write.path);
+
+  const before = paths(`echo hi > ${target}`);
+  await fs.writeFile(target, 'x');
+  const after = paths(`echo hi > ${target}`);
+
+  assert.deepEqual(after, before);
+  assert.deepEqual(after, [canonicalTarget(target)]);
+  await fs.rm(dir, { recursive: true, force: true });
 });
 
 test('fileWrites ignores devices, descriptors and directory creation', () => {
@@ -635,7 +662,7 @@ test('fileWrites attributes remote writes to the ssh host, in the right directio
   // `scp remote:src local_dst` lands locally — the host on the line is the source.
   const pulled = one('scp admin@1.2.3.4:/home/admin/out.png /tmp/local.png');
   assert.equal(pulled.host, undefined);
-  assert.equal(resolveWritePath(pulled, '/ws'), '/tmp/local.png');
+  assert.equal(resolveWritePath(pulled, '/ws'), canonicalTarget('/tmp/local.png'));
 
   const pushed = one('scp local.sh admin@1.2.3.4:/home/admin/');
   assert.equal(pushed.host, '1.2.3.4');

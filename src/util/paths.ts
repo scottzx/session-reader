@@ -14,6 +14,18 @@ export function expandHome(p: string): string {
  * path: `~`, relative paths, `file://` URIs, percent-encoding and symlinks.
  */
 export function canonicalizePath(input: string): string {
+  return normalizePath(input, true);
+}
+
+/**
+ * The same normalization without resolving symlinks, for callers that must
+ * keep the path as it was written.
+ */
+function canonicalizeLexicalPath(input: string): string {
+  return normalizePath(input, false);
+}
+
+function normalizePath(input: string, symlinks: boolean): string {
   let p = (input ?? '').trim();
   if (!p) return '';
   if (p.startsWith('file://')) {
@@ -30,12 +42,38 @@ export function canonicalizePath(input: string): string {
     }
   }
   p = path.resolve(expandHome(p));
-  try {
-    p = fs.realpathSync.native(p);
-  } catch {
-    /* path may not exist any more; the lexical form is still comparable */
+  if (symlinks) {
+    try {
+      p = fs.realpathSync.native(p);
+    } catch {
+      /* path may not exist any more; the lexical form is still comparable */
+    }
   }
   return p.length > 1 ? p.replace(/\/+$/, '') : p;
+}
+
+/**
+ * Canonicalizes a path a command wrote to: the parent chain is resolved
+ * through symlinks, the final component stays as written.
+ *
+ * A shell redirect names the path it writes, not the inode behind it, so
+ * `echo hi > /tmp/out.txt` is recorded as the real path of `/tmp` plus
+ * `out.txt`. Resolving the whole path instead made the ledger depend on
+ * whether the target file happened to exist already: on macOS the same
+ * command read as `/tmp/out.txt` before the file appeared and as
+ * `/private/tmp/out.txt` afterwards.
+ */
+export function canonicalizeWritePath(input: string): string {
+  const p = canonicalizeLexicalPath(input);
+  if (!p) return '';
+  const directory = path.dirname(p);
+  const base = path.basename(p);
+  try {
+    return path.join(fs.realpathSync.native(directory), base);
+  } catch {
+    /* the parent may not exist either; the lexical form is still comparable */
+    return p;
+  }
 }
 
 /** True when `child` is `parent` itself or lives under it. */
