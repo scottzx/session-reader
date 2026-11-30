@@ -88,8 +88,32 @@ CLI 显示「冷归档」标签，Web/DSH 历史面板显示「冷归档」徽�
 - 目标目录已存在时标记 `conflict` 并拒绝覆盖；执行前再次检查目标。
 - 迁移成功后才更新索引与 DSH 状态；任一步失败会按逆序迁回并恢复 `workspace.json`
   与索引。备份文件刻意保留作为证据。
-- 还原时若热目录已存在则拒绝覆盖；还原会从 `archivedSessionIds` 移除该 ID，使 DSH
-  立即重新显示并可继续使用，同时留下 `.restore-backup-*`。
+- 还原时若热目录已存在则拒绝覆盖；还原会从 `archivedSessionIds` 移除该 ID，同时留下
+  `.restore-backup-*`。注意**已经在运行的 Host 内存里仍留着旧注册表**：它的下一次写入会把
+  文档改回去，于是会话在侧边栏依旧不显示、置顶也会被拒——此时通过 Host 取消归档
+  （`workspace/unarchiveSession`）或重启 DSH 即可。
+
+## 注册表层的归档与置顶
+
+冷归档只管文件搬运；会话在 DSH 界面里的可见性由 Host 的注册表决定，两者是两套状态：
+
+| 操作 | Host RPC | 影响 |
+| --- | --- | --- |
+| 归档 | `workspace/archiveSession` | 从分组界面隐藏，文件不动；同一次写入里删掉该会话的置顶 |
+| 取消归档 | `workspace/unarchiveSession` | 恢复可见；**不**恢复置顶 |
+| 置顶 | `workspace/pinSession` | 浮到未置顶会话之前，最近置顶的排最前；要求会话已知且未归档 |
+| 取消置顶 | `workspace/unpinSession` | 只去掉置顶，不改会话在列表中的位置 |
+
+要点：
+
+- 置顶要求会话「已知且未归档」，给冷归档还原出来的会话直接置顶会被拒：
+  `cannot pin session '…': the session is archived`。先取消归档，再置顶。
+- 归档时若会话仍有运行中的活动，Host 默认拒绝，需显式传 `stopActivity: true`。
+- 注册表里的 id 用 `session-<uuid>` 形式，与 `workspace.json` 中的写法一致。
+- Host 把注册表常驻内存并在每次变更时重写整个文档：直接编辑 `workspace.json` 对运行中的
+  App 无效，且会被下一次写入覆盖，所有写操作都走 Host RPC。
+- Host 的写接口需要它签发的浏览器 cookie（凭据 `client-connection/browser-session` 的
+  `payload.secret`），完整流程见 [1session 技能说明](../skills/1session/SKILL.md)。
 
 ## DSH 插件集成（只读浏览 + 还原，不做自动/迁出）
 

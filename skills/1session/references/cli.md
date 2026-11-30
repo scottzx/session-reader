@@ -310,3 +310,28 @@ Read full original evidence with `turn <provider:id> --locator <exact-locator>` 
 Similarity is not correctness or proof of implementation; check later corrections and timestamps.
 Raw transcripts are never changed. Separate semantic-v1.db stores vectors; index-v3.db is structural.
 Do not point old CLI versions at the new DB or delete unknown-schema stores to make a query pass.
+
+## DSH session visibility: archive / restore / pin
+
+Three operations, three different stores — see the "DSH session visibility" section
+of `SKILL.md` for the rules that connect them.
+
+```sh
+# cold archive (physical move): preview, sweep, list, restore
+1session dsh-archive --dry-run --days 7 --json
+1session dsh-archive --days 7 --keep-active 0 --json
+1session dsh-archive --list --json
+1session dsh-archive --restore <full-session-id> --json
+```
+
+`--restore` needs the full session id and write access to `~/.dsh/`; a prefix is
+not enough and a sandboxed agent gets `EPERM` on the move.
+
+Registry archive (hide from the sidebar) and pin (float to the top) are not
+`1session` commands: they are DSH Host RPCs — `workspace/archiveSession`,
+`workspace/unarchiveSession`, `workspace/pinSession`, `workspace/unpinSession` —
+reachable over `POST http://127.0.0.1:<port>/api/workspace/<method>` with a
+signed browser cookie. The `acp-service` package ships that client
+(`packages/service/src/dsh-host-client.ts`), and `acp-service dsh archive` wraps
+the archive half. Inside DSH, `cold_archive_list`, `cold_archive_restore` and
+`session_open_in_dsh` cover the file-level half.

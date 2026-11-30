@@ -615,6 +615,12 @@ DSH 侧栏中的「历史会话」打开跨 Agent 会话浏览器。它挂在侧
 
 DSH 原生归档只隐藏会话 ID，热列表仍然很慢。`1session dsh-archive --dry-run --days 7 --json` 可只读预览可迁移会话与可释放体积；确认后去掉 `--dry-run` 执行物理冷归档，`--list` 浏览冷归档，`--restore <id>` 无损还原。除已在 DSH 中标记归档的会话（立即迁出、不看天数）外，静默超过阈值的**活跃会话**也一并归档，但每个 pwd 至少保留 3 条活跃会话（`--keep-active <n>` 可调，0 = 不保底）；DSH 没挂到工作区的未分组会话不参与。阅读链路默认同时覆盖 `~/.dsh/sessions/` 与 `~/.dsh/sessions-archive/`，冷会话带 `coldArchived` 标记；历史面板提供「仅冷归档」筛选与还原按钮。插件工具（`cold_archive_list` / `cold_archive_restore`）和 HTTP API 见 [冷归档说明](docs/cold-archive.md)。迁出只由 CLI 手动触发，插件不做自动归档。
 
+### 会话可见性：归档 / 恢复 / 置顶
+
+DSH 的会话可见性分三层，各管各的，互不代偿：**注册表归档**（`~/.dsh/storages/workspace.json` 的 `global.archivedSessionIds`）把会话从侧边栏等分组界面隐藏，文件仍在盘上；**真归档（冷归档）**由 `1session dsh-archive` 物理搬走会话目录；**置顶**（`global.pinnedSessionIds`，最近置顶的排最前）把会话浮到未置顶会话之前。注册表层的四件事——归档、取消归档、置顶、取消置顶——都走 DSH Host 的工作区 RPC（`workspace/archiveSession`、`workspace/unarchiveSession`、`workspace/pinSession`、`workspace/unpinSession`），`1session` 没有对应子命令，插件工具只覆盖文件层的浏览与还原（`cold_archive_list` / `cold_archive_restore`）。
+
+两个容易踩的坑：归档会在同一次持久化写入里删掉该会话的置顶，取消归档**不**恢复置顶；冷归档还原后，**正在运行的 Host 内存里**那份注册表仍可能记着它已归档，于是会话依旧不显示、`pinSession` 直接被拒（`cannot pin session '…': the session is archived`）——先通过 Host 取消归档（或重启 DSH），再置顶。另外 Host 把注册表常驻内存、每次变更都重写整个文档，直接改磁盘上的 `workspace.json` 对运行中的 App 无效且会被下一次写入覆盖，一律走 RPC。完整协议（cookie 铸造、请求体、错误码）见 [1session 技能说明](skills/1session/SKILL.md)。
+
 ### 在 DSH 中继续原会话
 
 安装并启用 `@1agents/acp-service` 的 DSH 插件，启动其配置的 acp-service 后，Claude、Codex、Grok 的历史详情提供「在 DSH 中继续原会话」。session-reader 读取历史并调用 ACP 插件的 `oneagentsAcpSessions` 服务；1acp 恢复原 Agent 的原生会话，后续输入继续发给它。原工作目录必须存在；不会改用当前目录或新建空会话。DSH 来源直接打开原有 DSH 会话，不复制或重写日志。

@@ -308,6 +308,69 @@ existing archive targets are never moved/overwritten. Neither the reader nor the
 DSH plugin moves history automatically: only the operator running `dsh-archive`
 decides when to cold-archive. See `docs/cold-archive.md`.
 
+## DSH session visibility: archive, restore, pin (归档 / 恢复 / 置顶)
+
+"I can't find that session" has three different causes, and three different
+operations answer them. They live in different places, they do not undo each
+other, and mixing them up is the most common way to spend ten minutes for
+nothing. Name the operation the user means before acting.
+
+| Operation | Chinese | What it changes | Where it lives |
+| --- | --- | --- | --- |
+| Registry archive | 归档 | hides the session from workspace grouping surfaces (the sidebar); transcripts stay on disk | `global.archivedSessionIds` in `~/.dsh/storages/workspace.json`; Host RPC `workspace/archiveSession` |
+| Cold archive | 冷归档 | physically moves the session directory out of `~/.dsh/sessions/` | `1session dsh-archive` |
+| Pin | 置顶 | floats the session ahead of unpinned sessions, most recently pinned first | `global.pinnedSessionIds`; Host RPC `workspace/pinSession` |
+
+Rules that bite, all of them observed in practice:
+
+- **Archiving drops the pin in the same durable write; unarchiving does not restore it.** Pin again after an unarchive.
+- **A restored cold-archived session can still be "archived" to a running Host.** `1session dsh-archive --restore` removes the id from the *document's* `archivedSessionIds`, but a Host that is already running holds its own copy in memory and rewrites the whole document on its next change — so it can keep treating the session as archived: invisible in the sidebar, and `pinSession` rejects it with `cannot pin session '…': the session is archived`. Unarchive through the Host (`workspace/unarchiveSession`) or restart DSH, then pin.
+- **The Host holds the registry in memory and rewrites the whole document on every change.** Editing `workspace.json` on disk changes nothing in the running app, and the next Host write clobbers the edit. Always go through the Host RPC.
+- The Host refuses to archive a session that still has running activity unless the call passes `stopActivity: true`.
+- Registry ids use the `session-<uuid>` form as written in `workspace.json`, not the bare uuid.
+- `1session dsh-archive --restore` wants the **full** session id; a short prefix fails with `cold-archived session not found: <prefix>`.
+- Writing under `~/.dsh/` falls outside an agent's workspace sandbox: expect `EPERM` on the move and escalate rather than work around it.
+
+### Reaching the Host RPC from the CLI
+
+DSH's desktop app serves its Web GUI on `127.0.0.1:<ephemeral port>` behind a signed
+browser cookie, so a bare `curl` answers `401`. Mint the cookie the way the Host
+expects and call the workspace RPC directly:
+
+```sh
+# 1. signing secret: ~/.dsh/.credentials.yaml, record `client-connection/browser-session`
+#    → payload.secret (base64url)
+# 2. cookie name  = <COOKIE_PREFIX> + base64url(sha256("host:port"))
+#    cookie value = v1.<base64url(JSON body)>.<base64url(HMAC-SHA256(secret, body))>
+#    body         = {version:1, authority:"host:port", issuedAt, expiresAt}
+# 3. POST http://host:port/api/workspace/<method> with that cookie
+```
+
+```json
+{"type":"client-request","rpcId":"pin-1","method":"workspace/pinSession",
+ "payload":{"args":{"request":{"sessionId":"session-27eaacb3-…"}}}}
+```
+
+Success is HTTP 200 with `{"result":{"ok":true,"value":{"pinnedSessionIds":[…]}}}`;
+a business failure is HTTP 200 as well, with
+`{"result":{"ok":false,"error":{"code":"gateway/bad-request","message":"…"}}}`.
+Read `ok`, never the status code.
+
+`COOKIE_PREFIX` is a build-time constant inside the shipped DSH bundle. The
+`acp-service` package already implements this client
+(`packages/service/src/dsh-host-client.ts` in `1agents/network/1acp`, with
+`acp-service dsh archive` on top of it) — reuse it instead of re-deriving the
+wire format. The desktop app binds an ephemeral port: probe loopback listeners
+(`lsof -nP -iTCP -sTCP:LISTEN`) or take the port from the GUI URL.
+
+### Inside DSH
+
+The DSH tools cover the file-level half: `cold_archive_list` lists cold-archived
+sessions, `cold_archive_restore` moves one back to its hot directory, and
+`session_open_in_dsh` opens a historical session with its original agent (it
+fails for a cold-archived session until that one is restored). The registry half —
+archive, unarchive, pin, unpin — has no agent tool; call the Host RPC as above.
+
 ## Opt-in semantic search (since 0.11.0)
 
 Probe `1session help` first: versions before 0.11.0 do not expose these flags.
