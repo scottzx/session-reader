@@ -1,5 +1,6 @@
 export { adapters, findResolvedByWorkspace, loadSession, findSessionsByWorkspace, listRecentSessions, listResolvedSessions, matchesArchive, parseSession, parseSince, resolveSession, } from './resolver.js';
 export { distillSession, editedFiles, shellCommand } from './distiller.js';
+export { buildSessionTrajectory, redactTrajectoryText, } from './trajectory.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
 export { commandLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, } from './ledger.js';

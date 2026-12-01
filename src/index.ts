@@ -49,6 +49,13 @@ export {
 } from './resolver.js';
 
 export { distillSession, editedFiles, shellCommand } from './distiller.js';
+export {
+  buildSessionTrajectory,
+  redactTrajectoryText,
+  type BuildTrajectoryOptions,
+  type SessionTrajectory,
+  type SessionTrajectoryTurn,
+} from './trajectory.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
 export {

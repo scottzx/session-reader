@@ -163,6 +163,7 @@ Each rung narrows the evidence, so climb only as far as the question needs.
 1session search "超时" --global --since 7d   # which sessions, which turns
 1session overview 3ab9fe0e                   # layer 1: what that session did
 1session turns 3ab9fe0e                      # layer 2: turn-by-turn summary
+1session trajectory 3ab9fe0e                 # compact redacted trajectory (brief; --view full for more)
 1session turn 3ab9fe0e 9 --event 491         # layer 3: one tool call, untruncated
 1session turn 3ab9fe0e 9 --event 491-493     # …with its result and the verdict
 ```
