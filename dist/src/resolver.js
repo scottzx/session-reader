@@ -159,6 +159,15 @@ export async function findSessionsByWorkspace(workspacePath, options = {}) {
 export async function findResolvedByWorkspace(workspacePath, options = {}) {
     return listResolvedSessions({ ...options, limit: options.limit ?? 50, workspace: workspacePath });
 }
+/**
+ * DSH stores its on-disk directory (and `1acp` passes the id) as
+ * `session-<uuid>`, while `parsers/dsh.ts` records `native_id` as the bare
+ * `<uuid>`. When a prefixed id misses, retry against the stripped id.
+ */
+const SESSION_PREFIX = /^session-([0-9a-fA-F-]{8,})$/;
+function sessionPrefixId(sessionId) {
+    return SESSION_PREFIX.exec(sessionId)?.[1];
+}
 /** Locates a session by full id, id prefix, or native file path. */
 export async function resolveSession(sessionId, provider) {
     const asPath = sessionId.includes('/') ? canonicalizePath(sessionId) : undefined;
@@ -169,9 +178,13 @@ export async function resolveSession(sessionId, provider) {
         for (const candidate of await adapter.listCandidates())
             handles.push({ adapter, candidate });
     }
-    const chosen = asPath
-        ? handles.find((handle) => handle.candidate.path === asPath)
-        : selectSession(handles.map((handle) => ({ ...handle, provider: handle.adapter.provider, native_id: handle.candidate.id, id: `${handle.adapter.provider}:${handle.candidate.id}` })), sessionId);
+    const selectable = handles.map((handle) => ({ ...handle, provider: handle.adapter.provider, native_id: handle.candidate.id, id: `${handle.adapter.provider}:${handle.candidate.id}` }));
+    let chosen = asPath ? handles.find((handle) => handle.candidate.path === asPath) : selectSession(selectable, sessionId);
+    if (!chosen && !asPath) {
+        const bare = sessionPrefixId(sessionId);
+        if (bare)
+            chosen = selectSession(selectable, bare);
+    }
     if (!chosen)
         return undefined;
     return { adapter: chosen.adapter, candidate: chosen.candidate, ref: await chosen.adapter.scanRef(chosen.candidate) };
@@ -198,7 +211,8 @@ export async function loadSession(sessionId, options = {}) {
         const db = await openStore();
         // A session the index already knows can be re-checked with a single stat,
         // instead of walking every provider directory again.
-        const row = findSessionRow(db, sessionId);
+        const bare = sessionPrefixId(sessionId);
+        const row = findSessionRow(db, sessionId) ?? (bare ? findSessionRow(db, bare) : undefined);
         const handle = (row && row.id.toLowerCase() === sessionId.toLowerCase() ? await indexedHandle(row) : undefined)
             ?? (await resolveSession(sessionId));
         if (!handle)

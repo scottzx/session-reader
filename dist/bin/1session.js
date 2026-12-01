@@ -4,6 +4,7 @@ import path from 'node:path';
 import { aggregateWorkspaceSessions } from '../src/aggregator.js';
 import { distillSession } from '../src/distiller.js';
 import { buildOverview } from '../src/overview.js';
+import { buildSessionTrajectory } from '../src/trajectory.js';
 import { readTurnDirectory, readTurns, readEvents, readOriginalRecords, readCall, readArtifact } from '../src/reader.js';
 import { commandLedger, displayPath, errorLedger, fileLedger, jobLedger } from '../src/ledger.js';
 import { listRecentSessions, loadSession } from '../src/resolver.js';
@@ -28,6 +29,8 @@ const USAGE = `1session — cross-agent session Read Plane
   1session files <session-id> [--group project|runtime|log|all] [--json]
   1session errors <session-id> [--json]
   1session digest <session-id> [--focus marketing|review|full] [--json]
+  1session trajectory <session-id> [--view brief|full] [--max-chars <n>] [--max-turns <n>] [--no-redact] [--json]
+                          脱敏有界的轨迹视图（默认 brief，含 markdown；--no-redact 关闭脱敏）
   1session workspace [path] [--since 24h] [--limit <n>] [--digest] [--focus <f>] [--json]
   1session index [<session-id>] [--all] [--scope <path>|cwd|global] [--force] [--since 30d]  建立/刷新索引
   1session index build|status|forget --semantic [--model qwen3|embeddinggemma2] [--session <id>] [--global] [--json]
@@ -64,6 +67,7 @@ Providers: antigravity (~/.gemini/antigravity/brain), claude (~/.claude/projects
 const BOOLEAN_FLAGS = new Set([
     'json', 'failed', 'digest', 'regex', 'case', 'all', 'force', 'no-index', 'global',
     'copy', 'dry-run', 'no-report', 'include-self', 'open', 'weekly', 'semantic', 'list',
+    'no-redact', 'redact',
 ]);
 function parseArgs(argv) {
     const [command = 'help', ...rest] = argv;
@@ -340,6 +344,33 @@ async function main() {
             const session = await load(positional[0]);
             const digest = distillSession(session, { focus: focusOf(flags.focus) });
             print(json, digest, digest.markdown);
+            break;
+        }
+        case 'trajectory': {
+            const id = positional[0];
+            if (!id)
+                throw new Error('missing <session-id>');
+            const viewRaw = str(flags.view);
+            if (viewRaw !== undefined && viewRaw !== 'brief' && viewRaw !== 'full') {
+                throw new Error('--view must be brief or full');
+            }
+            const view = viewRaw === 'full' ? 'full' : 'brief';
+            const maxChars = flags['max-chars'] === undefined ? undefined : num(flags['max-chars']);
+            if (flags['max-chars'] !== undefined && (maxChars === undefined || !Number.isInteger(maxChars) || maxChars <= 0)) {
+                throw new Error('--max-chars must be a positive integer');
+            }
+            const maxTurns = flags['max-turns'] === undefined ? undefined : num(flags['max-turns']);
+            if (flags['max-turns'] !== undefined && (maxTurns === undefined || !Number.isInteger(maxTurns) || maxTurns <= 0)) {
+                throw new Error('--max-turns must be a positive integer');
+            }
+            const session = await load(id);
+            const trajectory = buildSessionTrajectory(session, {
+                view,
+                ...(maxChars !== undefined ? { maxChars } : {}),
+                ...(maxTurns !== undefined ? { maxTurns } : {}),
+                redact: flags['no-redact'] !== true,
+            });
+            print(json, trajectory, trajectory.markdown);
             break;
         }
         case 'workspace': {

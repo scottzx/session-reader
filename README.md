@@ -120,6 +120,7 @@ npm run build && node dist/bin/1session.js <command>
 | `1session turns <session-id> [--json]` | **第 2 层**：逐轮概要——时间、耗时、事件区间、文件/命令/失败数、用户说了什么、agent 回了什么 |
 | `1session turn <session-id> <n> [--event k\|a-b\|a,b,c] [--json]` | **第 3 层**：默认读取用户与助手的可见正文、附工具目录；支持批量轮次、`--locator`、`--call`、`--artifact`、`--raw` 和游标分页 |
 | `1session digest <session-id> [--focus marketing\|review\|full] [--json]` | 单会话蒸馏：目标、改动文件、命令、关键节点 |
+| `1session trajectory <session-id> [--view brief\|full] [--max-chars n] [--max-turns n] [--no-redact] [--json]` | 确定性、脱敏、有界的轨迹视图（默认 `brief`）：目标、逐轮用户/助手要点、产物与失败教训，`markdown` 或 `--json` |
 | `1session workspace [path] [--since 24h] [--limit n] [--digest] [--focus f] [--json]` | **按 pwd 跨智能体聚合**（默认 `.`）；带 `--digest` 输出统一故事线 |
 | `1session jobs <id> [--json]` | 异步作业账本：状态 + **证据** + pid / host / log |
 | `1session commands <id> [--failed] [--host h] [--turn n] [--json]` | 命令账本：exit_code / 耗时 / cwd |
