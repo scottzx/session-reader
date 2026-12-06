@@ -20,7 +20,7 @@ export { captureRuntimeEdge, deriveEdges, edgeEvidence, edgesOf, invocationsOf, 
 export { deriveFacts } from './store/facts.js';
 export { EDGE_VERSION, EXTRACTOR_VERSION, PARSER_VERSION, SCHEMA_VERSION, } from './store/schema.js';
 export { SKILL_NAME, agentTargets, bundledSkillDir, describeState, installSkill, skillStatus, uninstallSkill, type AgentStatus, type AgentTarget, type EntryState, type InstallMode, type InstallOptions, type InstallResult, type SkillAgent, type UninstallResult, } from './skill.js';
-export { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, type AccessDescriptor, type NetworkService, type NodeManifest, } from './serve/node.js';
+export { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, SESSION_METHODS, type AccessDescriptor, type NetworkService, type NodeManifest, } from './serve/node.js';
 export { createServer, serve, type ServeOptions } from './serve/http.js';
 export { convertSessionToDshEvents, type DshSessionEvent, type ConvertOptions } from './dsh/adapter.js';
 export { apply, inject, name } from './dsh/index.js';
@@ -30,3 +30,5 @@ export type { ReadOptions, ContentItem } from './reader.js';
 export { callsIn, toolResults } from './calls.js';
 export { retrieveSessions, type RetrievalOptions, type RetrievalResult } from './retrieval.js';
 export { buildSemanticIndex, forgetSemanticSession, semanticStatus, searchSemanticSessions, semanticDbPath, type SemanticOptions, type SemanticStatus, type SemanticClient } from './semantic/index.js';
+export { DEFAULT_MAX_FRAMES, DEFAULT_MAX_TURNS, DEFAULT_METADATA_MAX_BYTES, DEFAULT_TURNS_MAX_BYTES, diffTodoSnapshot, isSessionMetadataCached, readSessionMetadata, readSessionTurns, resetTelemetryCache, type ReadSessionMetadataOptions, type ReadSessionTurnsOptions, type SessionMetadataResult, type SessionTurnMetrics, type SessionTurnsResult, type SessionTurnsSummary, type TodoDiffCounts, } from './telemetry.js';
+export { FileTooLargeError } from './util/zstd.js';

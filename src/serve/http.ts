@@ -1,4 +1,5 @@
 import { readTurnDirectory, readTurns, readEvents, readOriginalRecords, readCall, readArtifact } from '../reader.js';
+import { readSessionMetadata, readSessionTurns } from '../telemetry.js';
 /**
  * `1session serve` — session-reader 作为 DreamMate Network 的第一个标准 Service。
  *
@@ -130,11 +131,30 @@ async function route(ctx: Ctx): Promise<{ status: number; body: unknown }> {
     return { status: 200, body };
   }
 
+  const metadataRoute = /^\/v1\/sessions\/([^/]+)\/metadata$/.exec(pathname);
+  if (metadataRoute) {
+    const id = decodeURIComponent(metadataRoute[1]!);
+    const meta = await readSessionMetadata(id, {
+      provider: q(ctx, 'provider'),
+      maxBytes: qn(ctx, 'maxBytes'),
+    });
+    return { status: 200, body: meta };
+  }
+
   const detail = /^\/v1\/sessions\/([^/]+)(\/turns)?$/.exec(pathname);
   if (detail) {
     const id = decodeURIComponent(detail[1]!);
     const wantTurns = detail[2] !== undefined;
     if (wantTurns) {
+      if (q(ctx, 'metadataOnly') === 'true') {
+        const result = await readSessionTurns(id, {
+          provider: q(ctx, 'provider'),
+          maxBytes: qn(ctx, 'maxBytes'),
+          maxTurns: qn(ctx, 'maxTurns'),
+          metadataOnly: true,
+        });
+        return { status: 200, body: result };
+      }
       const directory = await readTurnDirectory(id);
       await noteRead('turns', id, ctx.caller);
       return { status: 200, body: { uri: sessionUri(identity.name, directory.session.provider, directory.session.id), turns: directory.turns } };

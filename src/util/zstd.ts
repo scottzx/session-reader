@@ -101,6 +101,13 @@ export function decodeZstd(buf: Buffer): string {
   return Buffer.concat(parts).toString('utf8');
 }
 
+export class FileTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FileTooLargeError';
+  }
+}
+
 export interface ZstdJsonlOptions {
   /**
    * Read only this many bytes from the head of the file. Frames are
@@ -108,6 +115,14 @@ export interface ZstdJsonlOptions {
    * all `scanRef` ever needs.
    */
   headBytes?: number;
+  /** Reject files whose on-disk size exceeds this many bytes before reading. */
+  maxFileBytes?: number;
+  /** Abort decompression if cumulative inflated bytes exceed this cap. */
+  maxDecompressedBytes?: number;
+  /** Abort if the file contains more zstd frames than this cap. */
+  maxFrames?: number;
+  /** Optional raw-line pre-filter run before `JSON.parse` (huge speedup for metadata scans). */
+  lineFilter?: (line: string) => boolean;
 }
 
 /** Streams a zstd-framed `.jsonl`, silently skipping malformed lines. */
@@ -115,10 +130,18 @@ export async function* readZstdJsonl(
   file: string,
   options: ZstdJsonlOptions = {},
 ): AsyncGenerator<Record<string, unknown>> {
+  if (!SUPPORTED) {
+    throw new Error(
+      `reading zstd-compressed sessions needs node:zlib zstd support (Node >= 22.15); this is ${process.version}`,
+    );
+  }
   const handle = await fs.open(file, 'r');
   let buf: Buffer;
   try {
     const size = (await handle.stat()).size;
+    if (options.maxFileBytes !== undefined && size > options.maxFileBytes) {
+      throw new FileTooLargeError(`file size ${size} exceeds limit ${options.maxFileBytes}`);
+    }
     const length = Math.min(options.headBytes ?? size, size);
     buf = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buf, 0, length, 0);
@@ -126,15 +149,47 @@ export async function* readZstdJsonl(
   } finally {
     await handle.close();
   }
-  for (const line of decodeZstd(buf).split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let parsed: unknown;
+  const ranges = frameRanges(buf);
+  if (options.maxFrames !== undefined && ranges.length > options.maxFrames) {
+    throw new FileTooLargeError(`zstd frame count ${ranges.length} exceeds limit ${options.maxFrames}`);
+  }
+  let totalInflated = 0;
+  let carry = '';
+  const parseLine = (rawLine: string): Record<string, unknown> | undefined => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return undefined;
+    if (options.lineFilter && !options.lineFilter(trimmed)) return undefined;
     try {
-      parsed = JSON.parse(trimmed);
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined;
     } catch {
+      return undefined;
+    }
+  };
+  for (const [start, end] of ranges) {
+    let inflated: Buffer;
+    try {
+      inflated = zlib.zstdDecompressSync(buf.subarray(start, end));
+    } catch {
+      /* a frame written mid-flush is not worth failing the whole session for */
       continue;
     }
-    if (parsed && typeof parsed === 'object') yield parsed as Record<string, unknown>;
+    totalInflated += inflated.length;
+    if (options.maxDecompressedBytes !== undefined && totalInflated > options.maxDecompressedBytes) {
+      throw new FileTooLargeError(
+        `decompressed size ${totalInflated} exceeds limit ${options.maxDecompressedBytes}`,
+      );
+    }
+    const chunk = carry + inflated.toString('utf8');
+    const lines = chunk.split('\n');
+    carry = lines.pop() ?? '';
+    for (const line of lines) {
+      const parsed = parseLine(line);
+      if (parsed) yield parsed;
+    }
+  }
+  if (carry) {
+    const parsed = parseLine(carry);
+    if (parsed) yield parsed;
   }
 }

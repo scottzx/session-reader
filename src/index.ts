@@ -153,6 +153,7 @@ export {
   nodeIdentity,
   sessionUri,
   SESSION_CAPABILITIES,
+  SESSION_METHODS,
   type AccessDescriptor,
   type NetworkService,
   type NodeManifest,
@@ -186,3 +187,22 @@ export { callsIn, toolResults } from './calls.js';
 
 export { retrieveSessions, type RetrievalOptions, type RetrievalResult } from './retrieval.js';
 export { buildSemanticIndex, forgetSemanticSession, semanticStatus, searchSemanticSessions, semanticDbPath, type SemanticOptions, type SemanticStatus, type SemanticClient } from './semantic/index.js';
+export {
+  DEFAULT_MAX_FRAMES,
+  DEFAULT_MAX_TURNS,
+  DEFAULT_METADATA_MAX_BYTES,
+  DEFAULT_TURNS_MAX_BYTES,
+  diffTodoSnapshot,
+  isSessionMetadataCached,
+  readSessionMetadata,
+  readSessionTurns,
+  resetTelemetryCache,
+  type ReadSessionMetadataOptions,
+  type ReadSessionTurnsOptions,
+  type SessionMetadataResult,
+  type SessionTurnMetrics,
+  type SessionTurnsResult,
+  type SessionTurnsSummary,
+  type TodoDiffCounts,
+} from './telemetry.js';
+export { FileTooLargeError } from './util/zstd.js';

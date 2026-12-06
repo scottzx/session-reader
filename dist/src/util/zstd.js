@@ -98,12 +98,24 @@ export function decodeZstd(buf) {
     }
     return Buffer.concat(parts).toString('utf8');
 }
+export class FileTooLargeError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'FileTooLargeError';
+    }
+}
 /** Streams a zstd-framed `.jsonl`, silently skipping malformed lines. */
 export async function* readZstdJsonl(file, options = {}) {
+    if (!SUPPORTED) {
+        throw new Error(`reading zstd-compressed sessions needs node:zlib zstd support (Node >= 22.15); this is ${process.version}`);
+    }
     const handle = await fs.open(file, 'r');
     let buf;
     try {
         const size = (await handle.stat()).size;
+        if (options.maxFileBytes !== undefined && size > options.maxFileBytes) {
+            throw new FileTooLargeError(`file size ${size} exceeds limit ${options.maxFileBytes}`);
+        }
         const length = Math.min(options.headBytes ?? size, size);
         buf = Buffer.alloc(length);
         const { bytesRead } = await handle.read(buf, 0, length, 0);
@@ -112,18 +124,51 @@ export async function* readZstdJsonl(file, options = {}) {
     finally {
         await handle.close();
     }
-    for (const line of decodeZstd(buf).split('\n')) {
-        const trimmed = line.trim();
+    const ranges = frameRanges(buf);
+    if (options.maxFrames !== undefined && ranges.length > options.maxFrames) {
+        throw new FileTooLargeError(`zstd frame count ${ranges.length} exceeds limit ${options.maxFrames}`);
+    }
+    let totalInflated = 0;
+    let carry = '';
+    const parseLine = (rawLine) => {
+        const trimmed = rawLine.trim();
         if (!trimmed)
-            continue;
-        let parsed;
+            return undefined;
+        if (options.lineFilter && !options.lineFilter(trimmed))
+            return undefined;
         try {
-            parsed = JSON.parse(trimmed);
+            const parsed = JSON.parse(trimmed);
+            return parsed && typeof parsed === 'object' ? parsed : undefined;
         }
         catch {
+            return undefined;
+        }
+    };
+    for (const [start, end] of ranges) {
+        let inflated;
+        try {
+            inflated = zlib.zstdDecompressSync(buf.subarray(start, end));
+        }
+        catch {
+            /* a frame written mid-flush is not worth failing the whole session for */
             continue;
         }
-        if (parsed && typeof parsed === 'object')
+        totalInflated += inflated.length;
+        if (options.maxDecompressedBytes !== undefined && totalInflated > options.maxDecompressedBytes) {
+            throw new FileTooLargeError(`decompressed size ${totalInflated} exceeds limit ${options.maxDecompressedBytes}`);
+        }
+        const chunk = carry + inflated.toString('utf8');
+        const lines = chunk.split('\n');
+        carry = lines.pop() ?? '';
+        for (const line of lines) {
+            const parsed = parseLine(line);
+            if (parsed)
+                yield parsed;
+        }
+    }
+    if (carry) {
+        const parsed = parseLine(carry);
+        if (parsed)
             yield parsed;
     }
 }

@@ -18,7 +18,7 @@ export { captureRuntimeEdge, deriveEdges, edgeEvidence, edgesOf, invocationsOf, 
 export { deriveFacts } from './store/facts.js';
 export { EDGE_VERSION, EXTRACTOR_VERSION, PARSER_VERSION, SCHEMA_VERSION, } from './store/schema.js';
 export { SKILL_NAME, agentTargets, bundledSkillDir, describeState, installSkill, skillStatus, uninstallSkill, } from './skill.js';
-export { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, } from './serve/node.js';
+export { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, SESSION_METHODS, } from './serve/node.js';
 export { createServer, serve } from './serve/http.js';
 export { convertSessionToDshEvents } from './dsh/adapter.js';
 export { apply, inject, name } from './dsh/index.js';
@@ -27,3 +27,5 @@ export { readTurnDirectory, readTurns, readEvents, readOriginalRecords, readCall
 export { callsIn, toolResults } from './calls.js';
 export { retrieveSessions } from './retrieval.js';
 export { buildSemanticIndex, forgetSemanticSession, semanticStatus, searchSemanticSessions, semanticDbPath } from './semantic/index.js';
+export { DEFAULT_MAX_FRAMES, DEFAULT_MAX_TURNS, DEFAULT_METADATA_MAX_BYTES, DEFAULT_TURNS_MAX_BYTES, diffTodoSnapshot, isSessionMetadataCached, readSessionMetadata, readSessionTurns, resetTelemetryCache, } from './telemetry.js';
+export { FileTooLargeError } from './util/zstd.js';

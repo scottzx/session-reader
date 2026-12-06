@@ -10,6 +10,7 @@ import {
   DEFAULT_PORTS,
   PROTOCOL_VERSION,
   type AccessDescriptor,
+  type MethodDescriptor,
   type NodeManifest,
   type Reachability,
   type Service as NetworkService,
@@ -32,6 +33,173 @@ export const SESSION_CAPABILITIES = [
   'sessions.search',
   'sessions.graph',
 ] as const;
+
+/** Formal method contracts advertised in `/manifest` for DreamMate Network callers. */
+export const SESSION_METHODS: Record<string, MethodDescriptor> = {
+  'sessions.list': {
+    description: 'List recent local coding sessions across DSH, Claude, Codex, Antigravity and Grok.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, description: 'Maximum sessions to return (default 20).' },
+        scope: { type: 'string', description: 'Workspace path prefix, or "global" for all workspaces.' },
+        since: { type: 'string', description: 'Relative duration (e.g. "24h", "7d") or ISO timestamp.' },
+        provider: { type: 'string', enum: ['dsh', 'claude', 'codex', 'antigravity', 'grok'] },
+      },
+    },
+    returns: {
+      type: 'object',
+      properties: {
+        node: { type: 'string' },
+        sessions: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['node', 'sessions'],
+    },
+  },
+  'sessions.read': {
+    description: 'Read the structured Tier-1 overview of a single session.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session id (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+      },
+      required: ['sessionId'],
+    },
+    returns: {
+      type: 'object',
+      properties: {
+        uri: { type: 'string' },
+        session: { type: 'object' },
+        stats: { type: 'object' },
+        markdown: { type: 'string' },
+      },
+      required: ['uri', 'session', 'stats'],
+    },
+  },
+  'sessions.turns': {
+    description: 'Read per-turn directory for a session, or zero-content structured turn telemetry when metadataOnly=true.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session id (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+        metadataOnly: {
+          type: 'boolean',
+          description: 'When true, returns zero-content SessionTurnsResult (steps, toolCalls, tokens, todo diff counts; never prompt/assistant text or tool args).',
+        },
+        maxTurns: { type: 'integer', minimum: 1, description: 'Maximum turns to include when metadataOnly=true (default 2000).' },
+        maxBytes: { type: 'integer', minimum: 1, description: 'Maximum compressed/decompressed bytes when metadataOnly=true (default 64 MiB).' },
+      },
+      required: ['sessionId'],
+    },
+    returns: {
+      type: 'object',
+      description: 'Default returns { uri, turns: TurnSummary[] }; with metadataOnly=true returns zero-content SessionTurnsResult.',
+      properties: {
+        uri: { type: 'string' },
+        sessionId: { type: 'string' },
+        provider: { type: 'string' },
+        available: { type: 'boolean' },
+        reason: { type: 'string' },
+        sessionTitle: { type: 'string' },
+        cwd: { type: 'string' },
+        turns: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              turn: { type: 'integer', minimum: 1 },
+              nativeTurnId: { type: 'string' },
+              startedAt: { type: 'string' },
+              endedAt: { type: 'string' },
+              durationMs: { type: 'number' },
+              reason: { type: 'string' },
+              steps: { type: 'integer', minimum: 0 },
+              toolCalls: { type: 'integer', minimum: 0 },
+              todoCreated: { type: 'integer', minimum: 0 },
+              todoUpdated: { type: 'integer', minimum: 0 },
+              todoClosed: { type: 'integer', minimum: 0 },
+              todoUpdates: { type: 'integer', minimum: 0 },
+              inputTokens: { type: 'integer', minimum: 0 },
+              outputTokens: { type: 'integer', minimum: 0 },
+              cachedTokens: { type: 'integer', minimum: 0 },
+            },
+          },
+        },
+        summary: {
+          type: 'object',
+          properties: {
+            totalTurns: { type: 'integer', minimum: 0 },
+            totalSteps: { type: 'integer', minimum: 0 },
+            totalToolCalls: { type: 'integer', minimum: 0 },
+            totalTodoCreated: { type: 'integer', minimum: 0 },
+            totalTodoUpdated: { type: 'integer', minimum: 0 },
+            totalTodoClosed: { type: 'integer', minimum: 0 },
+            totalDurationMs: { type: 'number' },
+            totalTokens: { type: 'integer', minimum: 0 },
+          },
+        },
+      },
+      required: ['turns'],
+    },
+  },
+  'sessions.search': {
+    description: 'Search local sessions in keyword (default) or semantic mode.',
+    parameters: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Search query string.' },
+        mode: { type: 'string', enum: ['keyword', 'semantic'] },
+        model: { type: 'string', enum: ['qwen3', 'embeddinggemma2'] },
+        scope: { type: 'string' },
+        since: { type: 'string' },
+        limit: { type: 'integer', minimum: 1 },
+        provider: { type: 'string', enum: ['dsh', 'claude', 'codex', 'antigravity', 'grok'] },
+      },
+      required: ['q'],
+    },
+    returns: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        total: { type: 'integer', minimum: 0 },
+        hits: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['query', 'total', 'hits'],
+    },
+  },
+  'sessions.graph': {
+    description: 'Read reference/derivation edges observed for a session in the local index.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session id (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+      },
+      required: ['sessionId'],
+    },
+    returns: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Canonical `<provider>:<native_id>` identifier.' },
+        edges: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              from: { type: 'string' },
+              to: { type: 'string' },
+              relation: { type: 'string' },
+              direction: { type: 'string', enum: ['out', 'in'] },
+              count: { type: 'integer', minimum: 1 },
+              evidence: { type: 'array', items: { type: 'object' } },
+            },
+            required: ['from', 'to', 'relation'],
+          },
+        },
+      },
+      required: ['session', 'edges'],
+    },
+  },
+};
 
 export async function buildManifest(baseUrl: string): Promise<NodeManifest> {
   const identity = await nodeIdentity();
@@ -63,6 +231,7 @@ export async function buildManifest(baseUrl: string): Promise<NodeManifest> {
         name: 'session-reader',
         kind: 'session_registry',
         capabilities: [...SESSION_CAPABILITIES],
+        methods: SESSION_METHODS,
         resources: [{ scheme: 'session', description: 'session://<node>/<runtime>/<session_id>' }],
         access: access.length > 0 ? access : [{ protocol: 'http', base_url: `${baseUrl}/v1` }],
       },

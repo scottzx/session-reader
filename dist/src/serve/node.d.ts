@@ -6,7 +6,7 @@
  * 生成 id 把一台机器裂成几个 Node。
  */
 import { nodeIdentity, type NodeIdentity } from '@1agents/dreammate-node';
-import { PROTOCOL_VERSION, type AccessDescriptor, type NodeManifest, type Reachability, type Service as NetworkService, type SessionURI } from '@1agents/dreammate-network';
+import { PROTOCOL_VERSION, type AccessDescriptor, type MethodDescriptor, type NodeManifest, type Reachability, type Service as NetworkService, type SessionURI } from '@1agents/dreammate-network';
 export { nodeIdentity, PROTOCOL_VERSION };
 export type { AccessDescriptor, NetworkService, NodeIdentity, NodeManifest, Reachability };
 /**
@@ -14,6 +14,8 @@ export type { AccessDescriptor, NetworkService, NodeIdentity, NodeManifest, Reac
  * spelling of the CLI verbs: `1session overview` is `sessions.read`.
  */
 export declare const SESSION_CAPABILITIES: readonly ["sessions.list", "sessions.read", "sessions.turns", "sessions.search", "sessions.graph"];
+/** Formal method contracts advertised in `/manifest` for DreamMate Network callers. */
+export declare const SESSION_METHODS: Record<string, MethodDescriptor>;
 export declare function buildManifest(baseUrl: string): Promise<NodeManifest>;
 /**
  * `session://<node>/<runtime>/<session_id>` — 一个会话在网络中的地址。
