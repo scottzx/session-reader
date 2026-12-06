@@ -64,6 +64,11 @@ export function listSessionRows(db, query) {
  * `turnStartsFrom`; only the source of the indices differs.
  */
 export function turnStartsOf(db, sessionId, eventCount) {
+    const ranges = db
+        .prepare('SELECT start_idx FROM turn_ranges WHERE session_id = ? ORDER BY no')
+        .all(sessionId);
+    if (ranges.length)
+        return ranges.map((row) => row.start_idx);
     const rows = db
         .prepare(`SELECT idx FROM events
         WHERE session_id = ? AND kind = 'user' AND trim(coalesce(text, '')) != ''

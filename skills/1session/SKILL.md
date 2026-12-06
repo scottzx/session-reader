@@ -299,15 +299,21 @@ at any age, and active sessions silent past the threshold are swept too. Every
 pwd keeps at least three active conversations (`--keep-active <n>`, `0` disables
 it): when a pass would leave a pwd with fewer, the newest sessions it would
 sweep stay. Ungrouped sessions (DSH attached them to no workspace) are out of
-scope, and a pinned session never takes a slot of the floor. An explicit
-`--session <id>` ignores both the threshold and the floor.
+scope, and pinned or SuperAgent-bound sessions never take a slot of the floor.
+An explicit `--session <id>` ignores both the threshold and the floor (but still
+respects pin, SuperAgent binding, and active lock guards).
 
 Filters are available wherever sessions are listed: CLI `--archive hot|cold`,
 HTTP `?archive=hot|cold`, and DSH tools' `archive` argument. Default `include`
-reads both. Pinned sessions, sessions with an active `session.lock`, and
-existing archive targets are never moved/overwritten. Neither the reader nor the
-DSH plugin moves history automatically: only the operator running `dsh-archive`
-decides when to cold-archive. See `docs/cold-archive.md`.
+reads both. Pinned sessions, SuperAgent-bound sessions (master `orchestrator-*`,
+`specialist` `superagent-*` including paused, active `superagent-companion-*`,
+and open `worker-*`, read offline from `<stateDir>/orchestrator.sqlite` via
+`<DSH_HOME>/profiles/*/cordis.patch.yml`, with `orchestrator-*`/`superagent-*`
+prefix fail-safe if the DB is unreadable), sessions with an active
+`session.lock`, and existing archive targets are never moved/overwritten.
+Neither the reader nor the DSH plugin moves history automatically: only the
+operator running `dsh-archive` decides when to cold-archive. See
+`docs/cold-archive.md`.
 
 ## DSH session visibility: archive, restore, pin (归档 / 恢复 / 置顶)
 
@@ -325,7 +331,7 @@ nothing. Name the operation the user means before acting.
 Rules that bite, all of them observed in practice:
 
 - **Archiving drops the pin in the same durable write; unarchiving does not restore it.** Pin again after an unarchive.
-- **A restored cold-archived session can still be "archived" to a running Host.** `1session dsh-archive --restore` removes the id from the *document's* `archivedSessionIds`, but a Host that is already running holds its own copy in memory and rewrites the whole document on its next change — so it can keep treating the session as archived: invisible in the sidebar, and `pinSession` rejects it with `cannot pin session '…': the session is archived`. Unarchive through the Host (`workspace/unarchiveSession`) or restart DSH, then pin.
+- **Restoring a cold-archived session syncs a running Host automatically when reachable.** `1session dsh-archive --restore` (and DSH's `cold_archive_restore`) moves the directory back and then calls `workspace/unarchiveSession` on the running DSH Host (using `$DSH_HOME/.credentials.yaml` or `--host-url` / `DSH_HOST_URL`), so the session is immediately visible, pinnable, and wakeable. When no Host is running it falls back to editing `workspace.json` on disk; if a running Host could not be synced (e.g. stale registry or unreachable RPC), the result reports `warning` and `registrySync: 'disk'` — in that case unarchive through the Host (`workspace/unarchiveSession`) or restart DSH before pinning or waking.
 - **The Host holds the registry in memory and rewrites the whole document on every change.** Editing `workspace.json` on disk changes nothing in the running app, and the next Host write clobbers the edit. Always go through the Host RPC.
 - The Host refuses to archive a session that still has running activity unless the call passes `stopActivity: true`.
 - Registry ids use the `session-<uuid>` form as written in `workspace.json`, not the bare uuid.

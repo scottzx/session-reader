@@ -321,11 +321,14 @@ of `SKILL.md` for the rules that connect them.
 1session dsh-archive --dry-run --days 7 --json
 1session dsh-archive --days 7 --keep-active 0 --json
 1session dsh-archive --list --json
-1session dsh-archive --restore <full-session-id> --json
+1session dsh-archive --restore <full-session-id> [--host-url <origin>] --json
 ```
 
 `--restore` needs the full session id and write access to `~/.dsh/`; a prefix is
-not enough and a sandboxed agent gets `EPERM` on the move.
+not enough and a sandboxed agent gets `EPERM` on the move. After moving the
+directory back, `--restore` automatically calls `workspace/unarchiveSession` on
+a running DSH Host when reachable (falling back to editing `workspace.json`
+offline when no Host is running, or emitting a `warning` if Host sync failed).
 
 Registry archive (hide from the sidebar) and pin (float to the top) are not
 `1session` commands: they are DSH Host RPCs — `workspace/archiveSession`,

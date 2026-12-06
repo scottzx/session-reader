@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash, createHmac } from 'node:crypto';
+import http from 'node:http';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -15,6 +17,8 @@ import {
   restoreSession,
   type DshPaths,
 } from '../src/dsh/archive.js';
+import { extractSuperagentStateDir } from '../src/dsh/superagent.js';
+import { importSqlite } from '../src/util/sqlite.js';
 import { dshAdapter } from '../src/parsers/dsh.js';
 import { listRecentSessions, resolveSession } from '../src/resolver.js';
 import { readTurns } from '../src/reader.js';
@@ -51,10 +55,11 @@ async function fixture(t: TestContext): Promise<Fixture> {
     workspaceFile: path.join(home, '.dsh', 'storages', 'workspace.json'),
   };
   const keys = ['DSH_HOME', 'DSH_SESSIONS_DIR', 'DSH_SESSIONS_ARCHIVE_DIR', 'DSH_WORKSPACE_STORAGE',
+    'DSH_PROFILES_DIR', 'DSH_SUPERAGENT_STATE_DIRS',
     'SESSION_READER_DB', 'SESSION_READER_COLD_ARCHIVE_ENABLED', 'SESSION_READER_COLD_ARCHIVE_EVENT'];
   const previous = new Map(keys.map((key) => [key, process.env[key]]));
   process.env.DSH_HOME = path.join(home, '.dsh');
-  for (const key of keys.slice(1, 4)) delete process.env[key];
+  for (const key of keys.slice(1, 6)) delete process.env[key];
   process.env.SESSION_READER_DB = path.join(home, 'index.db');
   resetStoreCache();
   t.after(async () => {
@@ -67,21 +72,24 @@ async function fixture(t: TestContext): Promise<Fixture> {
     await fs.rm(home, { recursive: true, force: true });
   });
 
+  const nativeName = (id: string) => /^(session|superagent|orchestrator|worker)-/.test(id) ? id : `session-${id}`;
+
   const writeWorkspace = async (archived: string[], pinned: string[] = [], grouped: string[] = []) => {
     await fs.mkdir(path.dirname(paths.workspaceFile), { recursive: true });
     await fs.writeFile(paths.workspaceFile, JSON.stringify({
       unit: { name: 'dsh', version: 3 },
       global: { initialized: true, workspaceIds: [], archivedSessionIds: archived, pinnedSessionIds: pinned },
-      tables: { workspaces: { 'workspace-1': { path: '/tmp/workspace-1', title: 'workspace-1', sessionIds: grouped.map((id) => `session-${id}`) } } },
+      tables: { workspaces: { 'workspace-1': { path: '/tmp/workspace-1', title: 'workspace-1', sessionIds: grouped.map(nativeName) } } },
     }, null, 2));
   };
 
   const makeSession: Fixture['makeSession'] = async (id, options = {}) => {
     const workspaceDir = options.workspaceDir ?? 'project';
-    const dir = path.join(paths.sessionsDir, workspaceDir, `session-${id}`);
+    const nativeId = nativeName(id);
+    const dir = path.join(paths.sessionsDir, workspaceDir, nativeId);
     await fs.mkdir(dir, { recursive: true });
     const lines = [
-      { type: 'session', version: 4, id: `session-${id}`, cwd: path.join(home, 'workspace'), createdAt: 1_700_000_000_000 },
+      { type: 'session', version: 4, id: nativeId, cwd: path.join(home, 'workspace'), createdAt: 1_700_000_000_000 },
       { type: 'session/title', seq: 1, time: 1_700_000_001_000, data: { title: options.title ?? '冷归档检索关键词' } },
       { type: 'turn/start', seq: 2, time: 1_700_000_002_000, data: { turn: 1 } },
       { type: 'user/message', seq: 3, time: 1_700_000_003_000, data: { id: `u-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: '冷归档检索关键词' }] } },
@@ -403,4 +411,410 @@ test('DSH plugin is read-only for archiving: no auto listener or run endpoint, b
   await route.handler(request('/api/session-reader/cold-archive/restore', 'POST', { sessionId: A }, 'http://localhost'), restored);
   assert.equal(restored.statusCode, 200, restored.body);
   assert.equal(JSON.parse(restored.body).restored, true);
+});
+
+test('extractSuperagentStateDir parses cordis.patch.yml safely across comments, !!js tags, inserts and disables', () => {
+  assert.equal(extractSuperagentStateDir(`
+- id: connection
+  config:
+    trustedHosts: !!js ctx.webStartup.trustedHosts
+- id: tool-email
+  config:
+    accountsYaml: |
+      - id: dsh-superagent
+        config:
+          stateDir: /decoy/inside-block-scalar
+- id: dsh-superagent-feishu
+  config:
+    stateDir: /decoy/wrong-id
+- id: dsh-superagent # real entry
+  config:
+    stateDir: "/tmp/superagent state" # inline comment
+`), '/tmp/superagent state');
+
+  assert.equal(extractSuperagentStateDir(`
+- insert:
+    - name: "@deepseek-ai/dsh-superagent"
+      id: dsh-superagent
+      config: { stateDir: '/tmp/inserted-state' }
+`), '/tmp/inserted-state');
+
+  assert.equal(extractSuperagentStateDir(`
+- id: dsh-superagent
+  config:
+    stateDir: /tmp/disabled-state
+- id: dsh-superagent
+  disabled: true
+`), undefined);
+
+  assert.equal(extractSuperagentStateDir(`
+- id: dsh-superagent
+  disabled: true
+  config:
+    stateDir: /tmp/re-enabled
+- id: dsh-superagent
+  disabled: false
+`), '/tmp/re-enabled');
+});
+
+test('planArchive and archiveSessions exclude SuperAgent-bound sessions while allowing orphans and ended workers', async (t) => {
+  const f = await fixture(t);
+  const dshHome = process.env.DSH_HOME!;
+  const stateDir = path.join(dshHome, 'state', 'superagent');
+  await fs.mkdir(stateDir, { recursive: true });
+  await fs.mkdir(path.join(dshHome, 'profiles', 'superagent'), { recursive: true });
+  await fs.writeFile(path.join(dshHome, 'profiles', 'superagent', 'cordis.patch.yml'), [
+    '- id: dsh-superagent',
+    '  config:',
+    `    stateDir: ${stateDir}`,
+    '',
+  ].join('\n'));
+
+  const { DatabaseSync } = await importSqlite();
+  const db = new DatabaseSync(path.join(stateDir, 'orchestrator.sqlite'));
+  try {
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE superagent (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE ticket (
+        id TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        open INTEGER AS (CASE WHEN value -> '$.ended' IS NULL THEN 1 END)
+      );
+    `);
+    db.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run('master-id', JSON.stringify('orchestrator-master1'));
+    const insertAgent = db.prepare('INSERT INTO superagent (id, value) VALUES (?, ?)');
+    insertAgent.run('me', JSON.stringify({ role: 'human' }));
+    insertAgent.run('alice', JSON.stringify({ role: 'specialist', companionRoleId: 'advisor' }));
+    insertAgent.run('bob', JSON.stringify({ role: 'specialist', disabled: { at: 1, by: 'me' }, companionRoleId: 'advisor' }));
+    insertAgent.run('charlie', JSON.stringify({ role: 'specialist' }));
+    const insertTicket = db.prepare('INSERT INTO ticket (id, value) VALUES (?, ?)');
+    insertTicket.run('open1', JSON.stringify({ title: 'running' }));
+    insertTicket.run('done1', JSON.stringify({ title: 'finished', ended: 1_700_000_000_000 }));
+  } finally {
+    db.close();
+  }
+
+  const master = 'orchestrator-master1';
+  const alice = 'superagent-alice';
+  const aliceCompanion = 'superagent-companion-alice';
+  const bob = 'superagent-bob';
+  const bobCompanion = 'superagent-companion-bob';
+  const charlie = 'superagent-charlie';
+  const charlieCompanion = 'superagent-companion-charlie';
+  const orphan = 'superagent-deleted';
+  const openWorker = 'worker-open1';
+  const doneWorker = 'worker-done1';
+
+  // Mix Rule 1 (archived) and Rule 2 (grouped, stale) sessions across bound & unbound entries.
+  await f.writeWorkspace(
+    [master, aliceCompanion, bobCompanion, orphan, openWorker, doneWorker],
+    [],
+    [alice, bob, charlie, charlieCompanion, C, D],
+  );
+  for (const id of [master, alice, aliceCompanion, bob, bobCompanion, charlie, charlieCompanion, orphan, openWorker, doneWorker, C, D]) {
+    await f.makeSession(id, { daysOld: 60 });
+  }
+
+  const plan = await planArchive({ days: 30, keepActive: 0 });
+  assert.equal(plan.warnings, undefined);
+  assert.deepEqual(
+    plan.eligible.map((item) => item.sessionId).sort(),
+    [C, D, bobCompanion, charlieCompanion, doneWorker, orphan].sort(),
+  );
+  assert.deepEqual(
+    Object.fromEntries(plan.skipped.map((item) => [item.sessionId, item.reason])),
+    {
+      [master]: 'superagent bound session',
+      [alice]: 'superagent bound session',
+      [aliceCompanion]: 'superagent bound session',
+      [bob]: 'superagent bound session',
+      [charlie]: 'superagent bound session',
+      [openWorker]: 'superagent bound session',
+    },
+  );
+
+  // Explicit --session on a bound SuperAgent session must also skip rather than move it.
+  const targeted = await planArchive({ sessionId: alice });
+  assert.deepEqual(targeted.eligible, []);
+  assert.deepEqual(targeted.skipped.map((item) => [item.sessionId, item.reason]), [[alice, 'superagent bound session']]);
+
+  // Execute archive: only unbound orphans, ended workers and normal stale sessions move.
+  const result = await archiveSessions({ days: 30, keepActive: 0 });
+  assert.deepEqual(
+    result.moved.map((entry) => entry.sessionId).sort(),
+    [C, D, bobCompanion, charlieCompanion, doneWorker, orphan].sort(),
+  );
+  for (const bound of [master, alice, aliceCompanion, bob, charlie, openWorker]) {
+    assert.equal(
+      await fs.stat(path.join(f.paths.sessionsDir, 'project', bound)).then((s) => s.isDirectory()),
+      true,
+      `${bound} must remain in the hot directory`,
+    );
+  }
+});
+
+test('SuperAgent-bound sessions never consume the per-pwd keepActive floor', async (t) => {
+  const f = await fixture(t);
+  const dshHome = process.env.DSH_HOME!;
+  const stateDir = path.join(dshHome, 'state', 'superagent');
+  await fs.mkdir(stateDir, { recursive: true });
+  const { DatabaseSync } = await importSqlite();
+  const db = new DatabaseSync(path.join(stateDir, 'orchestrator.sqlite'));
+  try {
+    db.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE superagent (id TEXT PRIMARY KEY, value TEXT NOT NULL);');
+    db.prepare('INSERT INTO superagent (id, value) VALUES (?, ?)').run('pm', JSON.stringify({ role: 'specialist' }));
+    db.prepare('INSERT INTO superagent (id, value) VALUES (?, ?)').run('ops', JSON.stringify({ role: 'specialist' }));
+  } finally {
+    db.close();
+  }
+
+  // One recent + one stale SuperAgent-bound session alongside three stale human sessions.
+  await f.writeWorkspace([], [], ['superagent-pm', 'superagent-ops', C, D, E]);
+  await f.makeSession('superagent-pm', { daysOld: 1 });
+  await f.makeSession('superagent-ops', { daysOld: 60 });
+  await f.makeSession(C, { daysOld: 50 });
+  await f.makeSession(D, { daysOld: 40 });
+  await f.makeSession(E, { daysOld: 35 });
+
+  // Override via DSH_SUPERAGENT_STATE_DIRS without any cordis.patch.yml.
+  process.env.DSH_SUPERAGENT_STATE_DIRS = stateDir;
+  const plan = await planArchive({ days: 30 });
+  assert.deepEqual(plan.eligible, [], 'all three human sessions are kept for the default floor of 3');
+  assert.deepEqual(
+    Object.fromEntries(plan.skipped.map((item) => [item.sessionId, item.reason])),
+    {
+      'superagent-ops': 'superagent bound session',
+      [C]: 'kept active for the pwd floor',
+      [D]: 'kept active for the pwd floor',
+      [E]: 'kept active for the pwd floor',
+    },
+  );
+});
+
+test('SuperAgent exclusion matches by sessionId across any workspace directory (not by cwd or stateDir)', async (t) => {
+  const f = await fixture(t);
+  const dshHome = process.env.DSH_HOME!;
+  const stateDir = path.join(dshHome, 'state', 'superagent');
+  await fs.mkdir(stateDir, { recursive: true });
+  const { DatabaseSync } = await importSqlite();
+  const db = new DatabaseSync(path.join(stateDir, 'orchestrator.sqlite'));
+  try {
+    db.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE superagent (id TEXT PRIMARY KEY, value TEXT NOT NULL);');
+    db.prepare('INSERT INTO superagent (id, value) VALUES (?, ?)').run('pm-1acp', JSON.stringify({ role: 'specialist' }));
+  } finally {
+    db.close();
+  }
+
+  // `superagent-pm-1acp` lives in a regular repo workspace slug, unrelated to stateDir/.agents/role.
+  const repoWorkspace = '--Users-scott-Documents-1agents-network-1acp--';
+  await f.writeWorkspace([], [], ['superagent-pm-1acp', C]);
+  await f.makeSession('superagent-pm-1acp', { workspaceDir: repoWorkspace, daysOld: 60 });
+  await f.makeSession(C, { workspaceDir: repoWorkspace, daysOld: 60 });
+
+  process.env.DSH_SUPERAGENT_STATE_DIRS = stateDir;
+  const plan = await planArchive({ days: 30, keepActive: 0 });
+  assert.deepEqual(plan.eligible.map((item) => item.sessionId), [C]);
+  assert.deepEqual(
+    plan.skipped.map((item) => [item.sessionId, item.workspaceDir, item.reason]),
+    [['superagent-pm-1acp', repoWorkspace, 'superagent bound session']],
+  );
+});
+
+test('unreadable SuperAgent database falls back to fail-safe prefix skipping with a warning', async (t) => {
+  const f = await fixture(t);
+  const dshHome = process.env.DSH_HOME!;
+  const stateDir = path.join(dshHome, 'state', 'superagent');
+  await fs.mkdir(stateDir, { recursive: true });
+  await fs.writeFile(path.join(stateDir, 'orchestrator.sqlite'), 'not-a-valid-sqlite-file');
+  await fs.mkdir(path.join(dshHome, 'profiles', 'superagent'), { recursive: true });
+  await fs.writeFile(path.join(dshHome, 'profiles', 'superagent', 'cordis.patch.yml'), [
+    '- id: dsh-superagent',
+    '  config:',
+    `    stateDir: ${stateDir}`,
+    '',
+  ].join('\n'));
+
+  const master = 'orchestrator-corrupt';
+  const specialist = 'superagent-corrupt';
+  const companion = 'superagent-companion-corrupt';
+  const worker = 'worker-done';
+  await f.writeWorkspace([master, specialist, companion, worker, A]);
+  for (const id of [master, specialist, companion, worker, A]) {
+    await f.makeSession(id, { daysOld: 60 });
+  }
+
+  const plan = await planArchive({ days: 30 });
+  assert.equal(plan.warnings?.length, 1);
+  assert.match(plan.warnings![0]!, /orchestrator\.sqlite/);
+  assert.deepEqual(plan.eligible.map((item) => item.sessionId).sort(), [A, worker].sort());
+  assert.deepEqual(
+    Object.fromEntries(plan.skipped.map((item) => [item.sessionId, item.reason])),
+    {
+      [master]: 'superagent session (database unreadable, fail-safe)',
+      [specialist]: 'superagent session (database unreadable, fail-safe)',
+      [companion]: 'superagent session (database unreadable, fail-safe)',
+    },
+  );
+});
+
+async function startMockDshHost(
+  t: TestContext,
+  options: { secret: Buffer; archived: string[]; workspaceFile: string; persistOnUnarchive?: boolean },
+): Promise<{ origin: string; port: number; unarchiveCalls: string[]; archived: string[] }> {
+  const archived = [...options.archived];
+  const unarchiveCalls: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const authority = req.headers.host ?? '';
+    const expectedName = 'dsh-auth-' + createHash('sha256').update(authority).digest('base64url');
+    const cookieHeader = String(req.headers.cookie ?? '');
+    const match = cookieHeader.match(new RegExp(`${expectedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=v1\\.([^.;]+)\\.([^.;]+)`));
+    if (!match) {
+      res.statusCode = 401;
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    const expectedSig = createHmac('sha256', options.secret).update(match[1]!).digest('base64url');
+    if (match[2] !== expectedSig) {
+      res.statusCode = 401;
+      res.end(JSON.stringify({ error: 'invalid signature' }));
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+      method?: string;
+      payload?: { args?: { request?: { sessionId?: string } } };
+    };
+    res.setHeader('content-type', 'application/json');
+    if (body.method === 'session/list') {
+      res.end(JSON.stringify({ result: { ok: true, value: { items: [] } } }));
+      return;
+    }
+    if (body.method === 'workspace/unarchiveSession') {
+      const targetId = body.payload?.args?.request?.sessionId ?? '';
+      unarchiveCalls.push(targetId);
+      const idx = archived.indexOf(targetId);
+      if (idx >= 0) {
+        archived.splice(idx, 1);
+        if (options.persistOnUnarchive !== false) {
+          const doc = JSON.parse(await fs.readFile(options.workspaceFile, 'utf8'));
+          doc.global.archivedSessionIds = [...archived];
+          await fs.writeFile(options.workspaceFile, `${JSON.stringify(doc, null, 2)}\n`);
+        }
+      }
+      res.end(JSON.stringify({ result: { ok: true, value: { archivedSessionIds: [...archived] } } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ result: { ok: false, error: { code: 'not_found', message: 'unknown method' } } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  return { origin: `http://127.0.0.1:${address.port}`, port: address.port, unarchiveCalls, archived };
+}
+
+test('restoreSession removes session-<uuid> from workspace.json offline for both bare UUID and prefixed input', async (t) => {
+  const f = await fixture(t);
+  await f.writeWorkspace([`session-${A}`, `session-${B}`]);
+  await f.makeSession(A, { daysOld: 60 });
+  await f.makeSession(B, { daysOld: 60 });
+  await archiveSessions({ days: 30 });
+  // Simulate DSH Host having re-persisted both ids into workspace.json before shutdown.
+  await f.writeWorkspace([`session-${A}`, `session-${B}`, `session-${C}`]);
+
+  const first = await restoreSession({ sessionId: A });
+  assert.equal(first.restored, true);
+  assert.equal(first.registrySync, 'disk');
+  assert.equal(first.warning, undefined);
+  assert.deepEqual((await f.workspace()).global.archivedSessionIds, [`session-${B}`, `session-${C}`]);
+
+  const second = await restoreSession({ sessionId: `session-${B}` });
+  assert.equal(second.restored, true);
+  assert.equal(second.registrySync, 'disk');
+  assert.deepEqual((await f.workspace()).global.archivedSessionIds, [`session-${C}`]);
+});
+
+test('restoreSession syncs a running DSH Host over signed Host RPC without clobbering workspace.json', async (t) => {
+  const f = await fixture(t);
+  await f.writeWorkspace([`session-${A}`, `session-${B}`]);
+  await f.makeSession(A, { daysOld: 60 });
+  await archiveSessions({ days: 30 });
+  // Simulate Host still holding session-A in memory and on disk.
+  await f.writeWorkspace([`session-${A}`, `session-${B}`]);
+
+  const secret = Buffer.from('0123456789abcdef0123456789abcdef');
+  await fs.writeFile(
+    path.join(process.env.DSH_HOME!, '.credentials.yaml'),
+    `records:\n  - id: client-connection/browser-session\n    payload:\n      secret: ${secret.toString('base64url')}\n`,
+  );
+  const host = await startMockDshHost(t, {
+    secret,
+    archived: [`session-${A}`, `session-${B}`],
+    workspaceFile: f.paths.workspaceFile,
+  });
+
+  const restored = await restoreSession({ sessionId: A, discoverHostPorts: () => [host.port] });
+  assert.equal(restored.restored, true);
+  assert.equal(restored.registrySync, 'host-rpc');
+  assert.equal(restored.hostOrigin, host.origin);
+  assert.equal(restored.backupPath, undefined, 'Host persisted workspace.json; CLI must not race it');
+  assert.equal(restored.warning, undefined);
+  assert.ok(host.unarchiveCalls.includes(`session-${A}`));
+  assert.deepEqual(host.archived, [`session-${B}`]);
+  assert.deepEqual((await f.workspace()).global.archivedSessionIds, [`session-${B}`]);
+});
+
+test('restoreSession warns and falls back to disk when a running DSH Host has a stale registry', async (t) => {
+  const f = await fixture(t);
+  await f.writeWorkspace([`session-${A}`]);
+  await f.makeSession(A, { daysOld: 60 });
+  await archiveSessions({ days: 30 });
+  await f.writeWorkspace([`session-${A}`, `session-${B}`]);
+
+  const secret = Buffer.from('fedcba9876543210fedcba9876543210');
+  await fs.writeFile(
+    path.join(process.env.DSH_HOME!, '.credentials.yaml'),
+    `records:\n  - id: client-connection/browser-session\n    payload:\n      secret: ${secret.toString('base64url')}\n`,
+  );
+  // Stale Host is missing session-B which is already on disk.
+  const staleHost = await startMockDshHost(t, {
+    secret,
+    archived: [`session-${A}`],
+    workspaceFile: f.paths.workspaceFile,
+  });
+
+  const restored = await restoreSession({ sessionId: A, discoverHostPorts: () => [staleHost.port] });
+  assert.equal(restored.restored, true);
+  assert.equal(restored.registrySync, 'disk');
+  assert.equal(restored.hostOrigin, staleHost.origin);
+  assert.match(restored.warning ?? '', /behind workspace\.json/);
+  assert.ok(!staleHost.unarchiveCalls.includes(`session-${A}`), 'must not call unarchiveSession on a stale Host');
+  assert.deepEqual((await f.workspace()).global.archivedSessionIds, [`session-${B}`]);
+});
+
+test('DSH plugin cold_archive_restore uses in-process workspaceRegistry.unarchiveSession when available', async (t) => {
+  const f = await fixture(t);
+  await f.writeWorkspace([`session-${A}`]);
+  await f.makeSession(A, { daysOld: 60 });
+  await archiveSessions({ days: 30 });
+  await f.writeWorkspace([`session-${A}`]);
+
+  const tools = new Map<string, any>();
+  const unarchivedInProcess: string[] = [];
+  apply({
+    effect: (fn: () => void) => fn(),
+    tools: { register: (tool: any) => tools.set(tool.name, tool) },
+    workspaceRegistry: {
+      unarchiveSession: async (id: string) => { unarchivedInProcess.push(id); },
+    },
+  });
+
+  const restored = await tools.get('cold_archive_restore').execute({ sessionId: A });
+  assert.equal(restored.restored, true);
+  assert.equal(restored.registrySync, 'host-service');
+  assert.deepEqual(unarchivedInProcess, [`session-${A}`]);
 });

@@ -17,6 +17,25 @@ async function readJsonBody(req) {
         throw new Error('Request body must be a JSON object');
     return value;
 }
+function restoreInPlugin(ctx, sessionId, dryRun = false) {
+    const registry = ctx.workspaceRegistry;
+    const unarchiveHost = typeof registry?.unarchiveSession === 'function'
+        ? async (storageId) => {
+            try {
+                await registry.unarchiveSession(storageId);
+                return { status: 'synced', origin: 'in-process', archivedSessionIds: [] };
+            }
+            catch (error) {
+                return {
+                    status: 'failed',
+                    origin: 'in-process',
+                    error: error instanceof Error ? error.message : String(error),
+                };
+            }
+        }
+        : undefined;
+    return restoreSession({ sessionId, dryRun, ...(unarchiveHost ? { unarchiveHost } : {}) });
+}
 export function apply(ctx) {
     // 1. Register tools if ctx.tools is present
     if (ctx.tools && typeof ctx.tools.register === 'function') {
@@ -212,7 +231,7 @@ export function apply(ctx) {
                 render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
             },
             async execute(args) {
-                return restoreSession({ sessionId: args.sessionId });
+                return restoreInPlugin(ctx, args.sessionId);
             },
         }));
     }
@@ -288,7 +307,7 @@ export function apply(ctx) {
                             res.end(JSON.stringify({ error: 'sessionId must be a non-empty string' }));
                             return;
                         }
-                        res.end(JSON.stringify(await restoreSession({ sessionId: value.sessionId, dryRun: value.dryRun === true })));
+                        res.end(JSON.stringify(await restoreInPlugin(ctx, value.sessionId, value.dryRun === true)));
                         return;
                     }
                     const handled = await handleSessionApi(pathname, url, res, { fallbackCwd: process.cwd() });

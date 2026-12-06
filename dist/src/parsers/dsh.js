@@ -174,6 +174,9 @@ export const dshAdapter = {
         let createdAt;
         let updatedAt;
         let nativeTurnId;
+        let pendingInboxPrompt;
+        let activeTurnInboxPrompt;
+        let activeTurnHasUser = false;
         // An explicit `timestamp: undefined` is not the same object as one without
         // the key, and the index stores absent columns as absent — so a session read
         // back from it would stop deep-equalling a fresh parse.
@@ -222,26 +225,54 @@ export const dshAdapter = {
                         stats.models.push(model);
                     break;
                 }
+                case 'agent/inbox/spliced': {
+                    const inserted = Array.isArray(data.inserted) ? data.inserted : [];
+                    const queued = inserted.find((item) => (item?.role ?? 'user') === 'user' && Array.isArray(item.content));
+                    if (queued) {
+                        const text = stripPromptEnvelope(textOf(queued.content));
+                        if (text && !looksLikeInstructions(text))
+                            pendingInboxPrompt = text;
+                    }
+                    break;
+                }
                 case 'turn/start':
                     stats.turnBoundaries.push({
                         id: String(data.turn ?? stats.turnBoundaries.length + 1),
                         ...(timestamp ? { startedAt: timestamp } : {}),
                         completed: false,
                     });
+                    activeTurnHasUser = false;
+                    activeTurnInboxPrompt = pendingInboxPrompt;
+                    pendingInboxPrompt = undefined;
                     break;
                 case 'turn/end': {
                     const id = String(data.turn ?? '');
                     const match = stats.turnBoundaries.find((boundary) => boundary.id === id && !boundary.completed);
-                    const reason = data.reason?.kind ?? 'completed';
-                    // `interrupted` and `aborted` end a turn without finishing it.
-                    if (match && reason === 'completed') {
-                        match.completed = true;
+                    const reasonObj = data.reason;
+                    const reason = reasonObj?.kind ?? 'completed';
+                    const detail = typeof reasonObj?.message === 'string' && reasonObj.message.trim()
+                        ? reasonObj.message.trim()
+                        : (typeof reasonObj?.code === 'string' && reasonObj.code.trim() ? reasonObj.code.trim() : undefined);
+                    if (match) {
                         if (timestamp)
                             match.endedAt = timestamp;
                         if (match.startedAt && timestamp) {
                             match.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(match.startedAt));
                         }
+                        // `blocked`, `interrupted` and `aborted` end a turn without finishing it.
+                        if (reason === 'completed') {
+                            match.completed = true;
+                        }
+                        else {
+                            match.endReason = reason;
+                            if (detail)
+                                match.endDetail = detail;
+                            if (!activeTurnHasUser && activeTurnInboxPrompt) {
+                                match.prompt = oneLine(activeTurnInboxPrompt, 120);
+                            }
+                        }
                     }
+                    activeTurnInboxPrompt = undefined;
                     if (reason !== 'completed')
                         count(`turn:${reason}`);
                     break;
@@ -255,6 +286,7 @@ export const dshAdapter = {
                     const text = stripPromptEnvelope(textOf(data.content));
                     if (!text || looksLikeInstructions(text))
                         break;
+                    activeTurnHasUser = true;
                     firstPrompt ??= oneLine(text, 120);
                     push({ kind: 'user', text, timestamp });
                     break;

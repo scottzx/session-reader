@@ -31,6 +31,25 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return value as Record<string, unknown>;
 }
 
+function restoreInPlugin(ctx: any, sessionId: string, dryRun = false) {
+  const registry = ctx.workspaceRegistry as { unarchiveSession?: (id: string) => Promise<unknown> } | undefined;
+  const unarchiveHost = typeof registry?.unarchiveSession === 'function'
+    ? async (storageId: string) => {
+        try {
+          await registry.unarchiveSession!(storageId);
+          return { status: 'synced' as const, origin: 'in-process', archivedSessionIds: [] };
+        } catch (error) {
+          return {
+            status: 'failed' as const,
+            origin: 'in-process',
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+    : undefined;
+  return restoreSession({ sessionId, dryRun, ...(unarchiveHost ? { unarchiveHost } : {}) });
+}
+
 export function apply(ctx: any) {
   // 1. Register tools if ctx.tools is present
   if (ctx.tools && typeof ctx.tools.register === 'function') {
@@ -225,7 +244,7 @@ export function apply(ctx: any) {
         render: (_args: any, value: any) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
       },
       async execute(args: any) {
-        return restoreSession({ sessionId: args.sessionId });
+        return restoreInPlugin(ctx, args.sessionId);
       },
     }));
   }
@@ -283,7 +302,7 @@ export function apply(ctx: any) {
             }
             const value = await readJsonBody(req);
             if (typeof value.sessionId !== 'string' || !value.sessionId) { res.statusCode = 400; res.end(JSON.stringify({ error: 'sessionId must be a non-empty string' })); return; }
-            res.end(JSON.stringify(await restoreSession({ sessionId: value.sessionId, dryRun: value.dryRun === true })));
+            res.end(JSON.stringify(await restoreInPlugin(ctx, value.sessionId, value.dryRun === true)));
             return;
           }
 

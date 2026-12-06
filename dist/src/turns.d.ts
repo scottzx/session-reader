@@ -8,8 +8,8 @@ import type { NormalizedSession, TurnDetail, TurnEvent, TurnSummary } from './ty
  */
 export declare function turnStartsFrom(userEventIndices: number[], eventCount: number): number[];
 /**
- * Turn boundaries: codex records them natively, the others start a new turn on
- * every user message.
+ * Turn boundaries: user-message starts plus any eventless `blocked` turns so
+ * `turnNoAt` and `summarizeTurns` always agree on turn numbering.
  */
 export declare function turnStarts(session: NormalizedSession): number[];
 /**

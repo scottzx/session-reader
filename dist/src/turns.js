@@ -7,9 +7,24 @@ import { classifyUserTurn } from './classify.js';
  * Whether a turn wrapped up — never a claim about what it achieved.
  * Every non-`completed` verdict must name the signal that produced it.
  */
+function boundaryMeta(native) {
+    const parts = [];
+    if (native.id)
+        parts.push(`turn ${native.id.slice(0, 13)}`);
+    if (native.durationMs !== undefined && native.endReason === 'blocked')
+        parts.push(`${native.durationMs}ms`);
+    return parts.length ? `（${parts.join('，')}）` : '';
+}
 function assessTurn(events, native, nextPrompt, nudgeCount) {
     const evidence = [];
     let status = 'completed';
+    if (!events.length && native?.endReason === 'blocked') {
+        const detail = native.endDetail ? `：${native.endDetail}` : '';
+        return {
+            status: 'blocked',
+            evidence: [`provider 以 blocked 结束了该轮${boundaryMeta(native)}${detail}，无落盘对话事件`],
+        };
+    }
     const assistantTail = [...events].reverse().find((event) => event.kind === 'assistant' && event.text?.trim());
     const nonUser = events.filter((event) => event.kind !== 'user');
     const openCalls = events.filter((event) => event.kind === 'tool_call' &&
@@ -20,8 +35,18 @@ function assessTurn(events, native, nextPrompt, nudgeCount) {
         evidence.push('该轮除用户消息外没有任何助理事件');
     }
     if (native && !native.completed) {
-        status = 'unfinished';
-        evidence.push(`provider 记录了 task_started 但没有配对的 task_complete${native.id ? `（turn ${native.id.slice(0, 13)}）` : ''}`);
+        if (native.endReason === 'blocked') {
+            status = 'blocked';
+            evidence.push(`provider 以 blocked 结束了该轮${boundaryMeta(native)}${native.endDetail ? `：${native.endDetail}` : ''}`);
+        }
+        else if (native.endReason) {
+            status = native.endReason === 'interrupted' ? 'interrupted' : 'unfinished';
+            evidence.push(`provider 以 ${native.endReason} 结束了该轮${boundaryMeta(native)}${native.endDetail ? `：${native.endDetail}` : ''}`);
+        }
+        else {
+            status = 'unfinished';
+            evidence.push(`provider 记录了 task_started 但没有配对的 task_complete${native.id ? `（turn ${native.id.slice(0, 13)}）` : ''}`);
+        }
     }
     if (openCalls.length) {
         if (status === 'completed')
@@ -57,11 +82,92 @@ export function turnStartsFrom(userEventIndices, eventCount) {
     return starts;
 }
 /**
- * Turn boundaries: codex records them natively, the others start a new turn on
- * every user message.
+ * Tile the session into turns: real user-event ranges plus any eventless
+ * `blocked` boundaries reported natively by the provider (e.g. DSH rejecting
+ * an archived session before persisting a `user/message`).
+ */
+function buildTurnSlots(session) {
+    const baseStarts = turnStartsFrom(session.turns.filter((turn) => turn.kind === 'user' && turn.text?.trim()).map((turn) => turn.index), session.turns.length);
+    const realSlots = baseStarts.map((start, i) => {
+        const end = (baseStarts[i + 1] ?? session.turns.length) - 1;
+        return { start, end, events: session.turns.slice(start, end + 1), boundaries: [] };
+    });
+    const nativeIdToSlot = new Map();
+    for (let i = 0; i < realSlots.length; i++) {
+        for (const event of realSlots[i].events) {
+            const nativeId = event.source?.nativeTurnId;
+            if (nativeId && !nativeIdToSlot.has(nativeId))
+                nativeIdToSlot.set(nativeId, i);
+        }
+    }
+    const hasNativeTurnIds = nativeIdToSlot.size > 0;
+    const startTimes = realSlots.map((slot) => slot.events[0]?.timestamp);
+    const orphansByInsert = new Map();
+    for (const boundary of session.stats.turnBoundaries) {
+        if (boundary.id && nativeIdToSlot.has(boundary.id)) {
+            realSlots[nativeIdToSlot.get(boundary.id)].boundaries.push(boundary);
+            continue;
+        }
+        if (boundary.endReason === 'blocked') {
+            const at = boundary.startedAt ? Date.parse(boundary.startedAt) : NaN;
+            const ended = boundary.endedAt ? Date.parse(boundary.endedAt) : NaN;
+            // When nativeTurnIds are absent, check if a user turn actually began within this blocked window.
+            let matchedReal = -1;
+            if (!hasNativeTurnIds && Number.isFinite(at)) {
+                matchedReal = startTimes.findIndex((start) => {
+                    if (!start)
+                        return false;
+                    const ms = Date.parse(start);
+                    return ms >= at && (!Number.isFinite(ended) || ms <= ended);
+                });
+            }
+            if (matchedReal !== -1) {
+                realSlots[matchedReal].boundaries.push(boundary);
+                continue;
+            }
+            let insertAt = realSlots.length;
+            if (Number.isFinite(at)) {
+                const after = startTimes.findIndex((start) => start !== undefined && Date.parse(start) > at);
+                if (after !== -1)
+                    insertAt = after;
+            }
+            const bucket = orphansByInsert.get(insertAt) ?? [];
+            bucket.push(boundary);
+            orphansByInsert.set(insertAt, bucket);
+            continue;
+        }
+        // Providers like Codex fire `task_started` slightly before the first event
+        // of the turn it opens, so assign unmatched boundaries by timestamp.
+        if (!boundary.startedAt || !realSlots.length)
+            continue;
+        const at = Date.parse(boundary.startedAt);
+        let owner = startTimes.findIndex((start) => start !== undefined && Date.parse(start) >= at);
+        if (owner === -1)
+            owner = realSlots.length - 1;
+        realSlots[owner].boundaries.push(boundary);
+    }
+    if (!orphansByInsert.size)
+        return realSlots;
+    const merged = [];
+    for (let i = 0; i <= realSlots.length; i++) {
+        const orphans = orphansByInsert.get(i);
+        if (orphans) {
+            const anchor = i < realSlots.length ? realSlots[i].start : session.turns.length;
+            for (const boundary of orphans) {
+                merged.push({ start: anchor, end: anchor - 1, events: [], boundaries: [boundary] });
+            }
+        }
+        if (i < realSlots.length)
+            merged.push(realSlots[i]);
+    }
+    return merged;
+}
+/**
+ * Turn boundaries: user-message starts plus any eventless `blocked` turns so
+ * `turnNoAt` and `summarizeTurns` always agree on turn numbering.
  */
 export function turnStarts(session) {
-    return turnStartsFrom(session.turns.filter((turn) => turn.kind === 'user' && turn.text?.trim()).map((turn) => turn.index), session.turns.length);
+    return buildTurnSlots(session).map((slot) => slot.start);
 }
 /**
  * The turn (1-based) an event index falls in, or 0 when it falls before the
@@ -84,34 +190,11 @@ export function turnNoAt(starts, index) {
     }
     return found;
 }
-/**
- * Providers fire `task_started` a few seconds *before* the first event of the
- * turn it opens, so a boundary belongs to the next turn that starts, not to
- * the turn whose window happens to contain it.
- */
-function boundariesByTurn(declared, startTimes) {
-    const byTurn = new Map();
-    for (const boundary of declared) {
-        if (!boundary.startedAt)
-            continue;
-        const at = Date.parse(boundary.startedAt);
-        let owner = startTimes.findIndex((start) => start !== undefined && Date.parse(start) >= at);
-        if (owner === -1)
-            owner = startTimes.length - 1;
-        const list = byTurn.get(owner) ?? [];
-        list.push(boundary);
-        byTurn.set(owner, list);
-    }
-    return byTurn;
-}
 export function summarizeTurns(session) {
-    const starts = turnStarts(session);
+    const slots = buildTurnSlots(session);
     const workspace = session.ref.workspace;
-    const declared = session.stats.turnBoundaries;
-    const nativeByTurn = boundariesByTurn(declared, starts.map((start) => session.turns[start]?.timestamp));
-    return starts.map((start, i) => {
-        const end = (starts[i + 1] ?? session.turns.length) - 1;
-        const events = session.turns.slice(start, end + 1);
+    return slots.map((slot, i) => {
+        const { start, end, events, boundaries: owned } = slot;
         const files = new Set();
         let commands = 0;
         let errors = 0;
@@ -126,23 +209,25 @@ export function summarizeTurns(session) {
         const prompt = events.find((event) => event.kind === 'user' && event.text?.trim());
         // Count the run of pure "keep going" messages that follows this turn.
         let nudgeCount = 0;
-        for (let k = i + 1; k < starts.length; k++) {
-            const next = session.turns[starts[k]];
+        for (let k = i + 1; k < slots.length; k++) {
+            const next = slots[k].events[0];
             if (next?.kind === 'user' && next.text && classifyUserTurn(next.text) === 'nudge')
                 nudgeCount++;
             else
                 break;
         }
-        const nextPrompt = session.turns[starts[i + 1] ?? -1];
+        const nextPrompt = slots[i + 1]?.events[0];
         const outcome = [...events].reverse().find((event) => event.kind === 'assistant' && event.text?.trim());
-        const startedAt = events[0]?.timestamp;
-        const endedAt = events.at(-1)?.timestamp;
-        const owned = nativeByTurn.get(i) ?? [];
         // A turn is only as finished as its least finished declared boundary.
         const native = owned.find((boundary) => !boundary.completed) ?? owned[0];
+        const startedAt = events[0]?.timestamp ?? native?.startedAt;
+        const endedAt = events.at(-1)?.timestamp ?? native?.endedAt;
         const durationMs = (owned.length === 1 ? native?.durationMs : undefined) ??
             (startedAt && endedAt ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) || undefined : undefined);
         const { status, evidence } = assessTurn(events, native, nextPrompt, nudgeCount);
+        const promptText = oneLine(prompt?.text, 120)
+            || (native?.prompt ? `（未落盘）${oneLine(native.prompt, 112)}` : '')
+            || (status === 'blocked' && !events.length ? '（被阻断，无用户消息）' : '（无用户消息）');
         return {
             no: i + 1,
             status,
@@ -150,8 +235,8 @@ export function summarizeTurns(session) {
             nudgeCount,
             startedAt,
             endedAt,
-            ...(durationMs ? { durationMs } : {}),
-            prompt: oneLine(prompt?.text, 120) || '（无用户消息）',
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            prompt: promptText,
             events: [start, end],
             eventCount: events.length,
             files: [...files],

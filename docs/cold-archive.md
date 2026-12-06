@@ -41,7 +41,8 @@ DSH 原生“归档”只是在 `~/.dsh/storages/workspace.json` 的
 - **按 pwd 分组**（DSH 的工作区目录）。
 - **未分组会话不参与**：DSH 没挂到任何工作区的会话既不计入保底，也不会被规则二归档。
 - **置顶会话不占名额**：置顶会话照旧跳过、不归档，也不计入「剩余活跃会话」。
-- 保底只约束自动归档；`--session <id>` 显式指定时直接归档，不受保底与阈值约束。
+- **SuperAgent 绑定会话不占名额**：SuperAgent 当前绑定的会话一律跳过、不归档，也不计入「剩余活跃会话」。
+- 保底只约束自动归档；`--session <id>` 显式指定时直接归档，不受保底与阈值约束（但置顶、SuperAgent 绑定与活跃锁保护仍生效）。
 
 `--days 0` 表示活跃会话也不看天数（此时分组内的活跃会话都算超时）。
 
@@ -79,6 +80,16 @@ CLI 显示「冷归档」标签，Web/DSH 历史面板显示「冷归档」徽�
 
 - 规则一只处理 `global.archivedSessionIds` 中的会话；规则二处理 DSH 已挂到工作区的活跃会话。
   置顶（`pinnedSessionIds`）一律跳过，也不占保底名额。
+- **SuperAgent 绑定会话一律跳过**（同样不占保底名额）：离线扫描 `<DSH_HOME>/profiles/*/cordis.patch.yml`
+  （及 `<DSH_HOME>/cordis.patch.yml`）中未禁用的 `id: dsh-superagent` 节点 `config.stateDir`，
+  以只读方式查询 `<stateDir>/orchestrator.sqlite`（兼容 WAL 模式，不写库），排除以下绑定集合：
+  - 主控路由会话：`kv['master-id']` 对应的 `orchestrator-*`；
+  - 业务主理常驻会话：`superagent` 表中所有 `role === 'specialist'`（含暂停态 `disabled`）对应的 `superagent-<id>`；
+  - 只读参谋常驻会话：`superagent` 表中 `!disabled && companionRoleId?.trim()` 对应的 `superagent-companion-<id>`；
+  - 进行中的本地工单：`ticket` 表 `open = 1` 对应的 `worker-<id>`。
+  已从表删除的孤儿目录、已清空 `companionRoleId` 的历史参谋与已结束工单的 `worker-*` 均放行可归档。
+  若已配置的 `orchestrator.sqlite` 或 profile 配置无法读取，则自动启用 fail-safe 跳过所有
+  `orchestrator-*` 与 `superagent-*` 会话并在结果 `warnings` 中提示。
 - 未分组会话（DSH 没挂到任何工作区）不参与规则二，也不计入保底。
 - `session.lock`：**空且 mtime 超过 10 分钟**视为 DSH 遗留 tombstone；非空 PID
   且进程存活、或 mtime 在 10 分钟内视为活跃锁并跳过。`lockFreshMs` 可在 API 调整。
@@ -88,10 +99,13 @@ CLI 显示「冷归档」标签，Web/DSH 历史面板显示「冷归档」徽�
 - 目标目录已存在时标记 `conflict` 并拒绝覆盖；执行前再次检查目标。
 - 迁移成功后才更新索引与 DSH 状态；任一步失败会按逆序迁回并恢复 `workspace.json`
   与索引。备份文件刻意保留作为证据。
-- 还原时若热目录已存在则拒绝覆盖；还原会从 `archivedSessionIds` 移除该 ID，同时留下
-  `.restore-backup-*`。注意**已经在运行的 Host 内存里仍留着旧注册表**：它的下一次写入会把
-  文档改回去，于是会话在侧边栏依旧不显示、置顶也会被拒——此时通过 Host 取消归档
-  （`workspace/unarchiveSession`）或重启 DSH 即可。
+- 还原时若热目录已存在则拒绝覆盖；目录搬回后，优先联动运行中的 DSH Host 执行
+  `workspace/unarchiveSession`（插件内优先走宿主服务，CLI 自动探测本机监听端口并用
+  `$DSH_HOME/.credentials.yaml` 签发同源浏览器 cookie；也可通过 `--host-url` / `DSH_HOST_URL`
+  显式指定 Host）。同步成功后由 Host 更新内存态并原子落盘 `workspace.json`，立即可在侧边栏
+  可见、置顶或跨会话唤醒；若未检测到运行中的 Host，则回退为离线更新磁盘 `workspace.json` 并留下
+  `.restore-backup-*`；若检测到运行中的 Host 但 RPC 失败（如注册表滞后），则在返回 `warning`
+  中明确提示并退回离线写盘，避免静默被覆写。
 
 ## 注册表层的归档与置顶
 
@@ -106,8 +120,8 @@ CLI 显示「冷归档」标签，Web/DSH 历史面板显示「冷归档」徽�
 
 要点：
 
-- 置顶要求会话「已知且未归档」，给冷归档还原出来的会话直接置顶会被拒：
-  `cannot pin session '…': the session is archived`。先取消归档，再置顶。
+- 置顶要求会话「已知且未归档」：若还原时未能同步到运行中 Host（见返回中的 `warning` / `registrySync`），
+  直接置顶会被拒 `cannot pin session '…': the session is archived`，此时先通过 Host 取消归档或重启 DSH，再置顶。
 - 归档时若会话仍有运行中的活动，Host 默认拒绝，需显式传 `stopActivity: true`。
 - 注册表里的 id 用 `session-<uuid>` 形式，与 `workspace.json` 中的写法一致。
 - Host 把注册表常驻内存并在每次变更时重写整个文档：直接编辑 `workspace.json` 对运行中的
@@ -136,5 +150,6 @@ HTTP（`/api/session-reader` 前缀，写操作要求同源 POST）：
 ## 路径覆盖（测试/多机）
 
 `DSH_HOME`（默认 `~/.dsh`）、`DSH_SESSIONS_DIR`、`DSH_SESSIONS_ARCHIVE_DIR`、
-`DSH_WORKSPACE_STORAGE` 可整体重定向；所有路径每次调用时解析，便于在临时目录中
+`DSH_WORKSPACE_STORAGE`、`DSH_PROFILES_DIR`、`DSH_SUPERAGENT_STATE_DIRS`（以系统路径分隔符
+分隔，覆盖 profile 自动发现）可整体重定向；所有路径每次调用时解析，便于在临时目录中
 做完整集成测试。跨文件系统的归档根目录使用「先完整复制、再删除源」的回退。

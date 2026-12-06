@@ -97,6 +97,7 @@ function parseArgs(argv) {
 }
 const TURN_MARK = {
     completed: '✓',
+    blocked: '⊗',
     unfinished: '⚠',
     nudged: '↻',
     interrupted: '✂',
@@ -250,9 +251,19 @@ async function main() {
             }
             const restoreId = str(flags.restore);
             if (restoreId) {
-                const result = await restoreSession({ sessionId: restoreId, dryRun });
+                const hostUrl = str(flags['host-url']);
+                const result = await restoreSession({ sessionId: restoreId, dryRun, ...(hostUrl ? { hostUrl } : {}) });
+                const syncLine = result.registrySync === 'host-rpc'
+                    ? `\n已同步运行中的 DSH Host 取消归档：${result.hostOrigin}`
+                    : result.registrySync === 'host-service'
+                        ? '\n已同步 DSH 宿主取消归档'
+                        : result.registrySync === 'disk' && !result.warning
+                            ? '\n已离线更新 workspace.json（未检测到运行中的 DSH Host）'
+                            : '';
                 print(json, result, `${dryRun ? '将还原' : '已还原'} ${result.sessionId}：${result.from} → ${result.to}` +
-                    (result.backupPath ? `\nworkspace.json 备份：${result.backupPath}` : ''));
+                    syncLine +
+                    (result.backupPath ? `\nworkspace.json 备份：${result.backupPath}` : '') +
+                    (result.warning ? `\n警告：${result.warning}` : ''));
                 break;
             }
             const days = flags.days === undefined ? DEFAULT_RETENTION_DAYS : num(flags.days) ?? NaN;
@@ -267,6 +278,7 @@ async function main() {
             const report = [
                 `${dryRun ? '只读预览' : '已执行'}冷归档 · 条件：已标记归档 或 活跃会话 mtime 早于 ${days === 0 ? '全部' : `${days} 天`} · 每个 pwd 至少保留 ${keepActive} 条活跃会话`,
                 `可迁移 ${result.eligible.length} 个会话（其中活跃会话 ${swept} 个） · 跳过 ${result.skipped.length} 个 · 可释放 ${(result.bytes / 1024 / 1024).toFixed(2)} MB`,
+                ...(result.warnings ?? []).map((warning) => `  警告：${warning}`),
                 ...result.skipped.slice(0, 10).map((item) => `  跳过 ${item.sessionId.slice(0, 8)}：${item.reason}`),
                 ...(dryRun ? result.eligible.slice(0, 20).map((item) => `  将迁移 ${item.sessionId.slice(0, 8)}  ${item.workspaceDir}/${item.nativeDir}  ${(item.sizeBytes / 1024 / 1024).toFixed(2)} MB`) : []),
                 ...result.moved.map((item) => `  ${dryRun ? '将迁移' : '已迁移'} ${item.sessionId.slice(0, 8)}  ${item.workspaceDir}/${item.nativeDir}`),
@@ -408,8 +420,8 @@ async function main() {
                 '',
                 ...summaries.flatMap((turn) => [
                     `${TURN_MARK[turn.status] ?? '·'} T${String(turn.no).padStart(2, ' ')} ${turn.startedAt?.slice(0, 19) ?? '?'}` +
-                        `${turn.durationMs ? ` (${Math.round(turn.durationMs / 1000)}s)` : ''}` +
-                        `  事件 ${turn.events[0]}–${turn.events[1]}` +
+                        `${turn.durationMs !== undefined ? ` (${turn.durationMs >= 1000 ? `${Math.round(turn.durationMs / 1000)}s` : `${turn.durationMs}ms`})` : ''}` +
+                        `${turn.eventCount ? `  事件 ${turn.events[0]}–${turn.events[1]}` : '  无事件'}` +
                         `  文件 ${turn.files.length} · 命令 ${turn.commands} · 失败 ${turn.errors}` +
                         `${turn.status === 'completed' ? '' : `  [${turn.status}${turn.nudgeCount > 1 ? ` ×${turn.nudgeCount}` : ''}]`}`,
                     ...(turn.evidence.length ? [`    ! ${turn.evidence.join('；')}`] : []),
@@ -434,7 +446,13 @@ async function main() {
             const turnPage = 'summaries' in page ? page : undefined;
             print(json, page, [
                 `${page.session.provider}:${page.session.id}`,
-                ...(turnPage ? turnPage.summaries.map((summary) => `T${summary.no} 事件 ${summary.events[0]}–${summary.events[1]}`) : []),
+                ...(turnPage ? turnPage.summaries.flatMap((summary) => [
+                    summary.eventCount
+                        ? `T${summary.no} 事件 ${summary.events[0]}–${summary.events[1]}`
+                        : `T${summary.no} 无事件 [${summary.status}]`,
+                    ...(!summary.eventCount && summary.evidence.length ? [`  ! ${summary.evidence.join('；')}`] : []),
+                    ...(!summary.eventCount && summary.prompt ? [`  ▸ ${summary.prompt}`] : []),
+                ]) : []),
                 ...page.items.map((item) => `\n#${item.index} ${item.kind}${item.toolName ? ` (${item.toolName})` : ''} ${item.field}` +
                     `${item.offset || item.content.length < item.totalChars ? ` [${item.offset}–${item.offset + item.content.length}/${item.totalChars}]` : ''}` +
                     `${item.recovered ? ' [已从 steps/ 补全]' : item.providerTruncated ? ' [来源已截断]' : ''}` +

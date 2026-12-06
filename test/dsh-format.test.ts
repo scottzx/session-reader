@@ -11,6 +11,7 @@ import { readCall, readEvents, readOriginalRecords, readTurnDirectory, readTurns
 import { searchSessions } from '../src/search.js';
 import { openStore, resetStoreCache } from '../src/store/db.js';
 import { indexSession } from '../src/store/indexer.js';
+import { summarizeTurns, turnNoAt, turnStarts } from '../src/turns.js';
 import type { SessionCandidate } from '../src/parsers/provider.js';
 
 const id = '43782a8a-68a3-4cfd-a42c-1d40b5bd0a1e';
@@ -124,4 +125,69 @@ test('unsupported DSH versions are reported rather than silently read as an olde
   const mismatch = await write(4, [{ type: 'session', version: 9 }]);
   await assert.rejects(dshAdapter.parse(mismatch), /unsupported DSH.*v9/i);
   assert.ok(warnings.some((message) => message.includes(mismatch.path)));
+}));
+
+test('DSH eventless blocked turns surface in turns/turn without corrupting prior turns or subsequent numbering', async (t) => fixture(t, async (_dir, write) => {
+  const lines: unknown[] = [
+    { type: 'session', version: 4, id, cwd: '/tmp/work', createdAt: 1_700_000_000_000 },
+    { type: 'turn/start', seq: 1, time: 1_700_000_001_000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1_700_000_001_010, data: { turn: 1, id: 'u1', content: [{ type: 'text', text: '第一轮正常提问' }] } },
+    { type: 'assistant/message', seq: 3, time: 1_700_000_002_000, data: { turn: 1, message: { id: 'a1', content: [{ type: 'text', text: '第一轮正常回答' }] } } },
+    { type: 'turn/end', seq: 4, time: 1_700_000_002_500, data: { turn: 1, reason: { kind: 'completed' } } },
+    {
+      type: 'agent/inbox/spliced', seq: 5, time: 1_700_000_010_098,
+      data: { target: 'next-turn', start: 0, inserted: [{ id: 'msg-1', role: 'user', content: [{ type: 'text', text: '[跨会话留言] 第一次尝试唤醒' }] }] },
+    },
+    { type: 'turn/start', seq: 6, time: 1_700_000_010_099, data: { turn: 2 } },
+    { type: 'agent/inbox/spliced', seq: 7, time: 1_700_000_010_100, data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { type: 'turn/end', seq: 8, time: 1_700_000_010_154, data: { turn: 2, reason: { kind: 'blocked' } } },
+    {
+      type: 'agent/inbox/spliced', seq: 9, time: 1_700_000_020_532,
+      data: { target: 'next-step', start: 0, inserted: [{ id: 'msg-2', role: 'user', content: [{ type: 'text', text: '[跨会话留言] 第二次 steer 唤醒' }] }] },
+    },
+    { type: 'turn/start', seq: 10, time: 1_700_000_020_533, data: { turn: 3 } },
+    { type: 'agent/inbox/spliced', seq: 11, time: 1_700_000_020_533, data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } },
+    { type: 'turn/end', seq: 12, time: 1_700_000_020_549, data: { turn: 3, reason: { kind: 'blocked' } } },
+    // Subsequent resumed turn after unarchiving must stay aligned with T4 across turns and search.
+    { type: 'turn/start', seq: 13, time: 1_700_000_030_000, data: { turn: 4 } },
+    { type: 'user/message', seq: 14, time: 1_700_000_030_010, data: { turn: 4, id: 'u4', content: [{ type: 'text', text: '取消归档后恢复执行关键词' }] } },
+    { type: 'assistant/message', seq: 15, time: 1_700_000_031_000, data: { turn: 4, message: { id: 'a4', content: [{ type: 'text', text: '已恢复并继续工作' }] } } },
+    { type: 'turn/end', seq: 16, time: 1_700_000_031_500, data: { turn: 4, reason: { kind: 'completed' } } },
+  ];
+  const candidate = await write(4, lines);
+  const parsed = await dshAdapter.parse(candidate);
+  assert.equal(parsed.stats.extras['turn:blocked'], 2);
+
+  const starts = turnStarts(parsed);
+  const summaries = summarizeTurns(parsed);
+  assert.deepEqual(starts, summaries.map((turn) => turn.events[0]));
+  assert.equal(summaries.length, 4);
+  assert.equal(summaries[0]!.status, 'completed', 'prior completed turn must not be corrupted by subsequent blocked turns');
+  assert.equal(summaries[1]!.status, 'blocked');
+  assert.equal(summaries[1]!.eventCount, 0);
+  assert.equal(summaries[1]!.durationMs, 55);
+  assert.match(summaries[1]!.prompt, /第一次尝试唤醒/);
+  assert.match(summaries[1]!.evidence[0]!, /blocked.*55ms/);
+  assert.equal(summaries[2]!.status, 'blocked');
+  assert.equal(summaries[2]!.durationMs, 16);
+  assert.match(summaries[2]!.prompt, /第二次 steer 唤醒/);
+  assert.equal(summaries[3]!.status, 'completed');
+  assert.equal(turnNoAt(starts, summaries[3]!.events[0]), 4);
+
+  for (const useIndex of [false, true]) {
+    const dir = await readTurnDirectory(sessionId, { useIndex });
+    assert.deepEqual(dir.turns.map((turn) => [turn.no, turn.status]), [
+      [1, 'completed'],
+      [2, 'blocked'],
+      [3, 'blocked'],
+      [4, 'completed'],
+    ]);
+    const blockedPage = await readTurns(sessionId, '2', { useIndex });
+    assert.equal(blockedPage.summaries[0]!.no, 2);
+    assert.equal(blockedPage.summaries[0]!.status, 'blocked');
+    assert.equal(blockedPage.items.length, 0);
+
+    const hits = await searchSessions('取消归档后恢复执行关键词', { provider: 'dsh', useIndex });
+    assert.equal(hits[0]!.groups![0]!.turn, 4, 'search turn number must stay aligned with turns after blocked turns');
+  }
 }));

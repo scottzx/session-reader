@@ -1,3 +1,4 @@
+import { type HostUnarchiveOutcome } from './host-rpc.js';
 /** Empty lock files are DSH tombstones; only fresh or PID-bearing locks are active. */
 export declare const DEFAULT_LOCK_FRESH_MS: number;
 export declare const DEFAULT_RETENTION_DAYS = 7;
@@ -8,6 +9,7 @@ export interface DshPaths {
     sessionsDir: string;
     archiveDir: string;
     workspaceFile: string;
+    profilesDir?: string;
 }
 export declare function dshPaths(): DshPaths;
 export declare function coldIndexPath(paths?: DshPaths): string;
@@ -54,6 +56,7 @@ export interface ArchivePlan {
     eligible: ArchivePlanItem[];
     skipped: ArchivePlanItem[];
     bytes: number;
+    warnings?: string[];
 }
 export interface ArchiveOptions {
     sessionId?: string;
@@ -73,6 +76,8 @@ export interface ArchiveOptions {
     /** Consider a lock active when refreshed within this many ms. */
     lockFreshMs?: number;
     paths?: DshPaths;
+    /** Override SuperAgent state directories instead of scanning DSH profiles. */
+    superagentStateDirs?: string[];
 }
 /** Read-only preview: creates no directories and changes no DSH state. */
 export declare function planArchive(options?: ArchiveOptions): Promise<ArchivePlan>;
@@ -88,6 +93,12 @@ export interface RestoreOptions {
     sessionId: string;
     dryRun?: boolean;
     paths?: DshPaths;
+    /** Optional explicit DSH Host origin (or `DSH_HOST_URL` env) for live registry sync. */
+    hostUrl?: string;
+    /** Override Host unarchive hook (e.g. in-process DSH service or tests). */
+    unarchiveHost?: (storageSessionId: string) => Promise<HostUnarchiveOutcome>;
+    /** Override loopback port enumeration for Host RPC discovery (tests). */
+    discoverHostPorts?: () => Promise<number[]> | number[];
 }
 export interface RestoreResult {
     sessionId: string;
@@ -96,6 +107,12 @@ export interface RestoreResult {
     dryRun: boolean;
     restored: boolean;
     backupPath?: string;
+    /** How DSH's `archivedSessionIds` registry was updated. */
+    registrySync?: 'host-rpc' | 'host-service' | 'disk' | 'skipped';
+    /** Origin of the running DSH Host that handled `workspace/unarchiveSession`. */
+    hostOrigin?: string;
+    /** Non-fatal notice when disk was updated but a running Host could not be synced. */
+    warning?: string;
 }
 /** Migrate one session back to the hot tree and make it visible to DSH again. */
 export declare function restoreSession(options: RestoreOptions): Promise<RestoreResult>;

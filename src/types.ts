@@ -132,6 +132,12 @@ export interface TurnBoundary {
   lastMessage?: string;
   /** A start with no matching completion means the turn never wrapped up. */
   completed: boolean;
+  /** Provider-reported non-completed end reason (e.g. DSH `blocked`, `interrupted`, `aborted`). */
+  endReason?: string;
+  /** Optional detail attached to `endReason` when the provider supplies one. */
+  endDetail?: string;
+  /** Queued prompt text captured when a turn ended before persisting a `user` event. */
+  prompt?: string;
 }
 
 /** One shell command with whatever the provider actually recorded about it. */
@@ -334,6 +340,7 @@ export interface SessionOverview {
 
 export type TurnStatus =
   | 'completed'
+  | 'blocked'
   | 'unfinished'
   | 'nudged'
   | 'interrupted'

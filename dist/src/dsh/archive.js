@@ -14,6 +14,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expandHome, isInside } from '../util/paths.js';
+import { readSuperagentBindings, superagentSkipReason } from './superagent.js';
+import { unarchiveViaHost } from './host-rpc.js';
 /** Empty lock files are DSH tombstones; only fresh or PID-bearing locks are active. */
 export const DEFAULT_LOCK_FRESH_MS = 10 * 60 * 1000;
 export const DEFAULT_RETENTION_DAYS = 7;
@@ -31,6 +33,7 @@ export function dshPaths() {
         sessionsDir: envPath('DSH_SESSIONS_DIR') ?? path.join(home, 'sessions'),
         archiveDir: envPath('DSH_SESSIONS_ARCHIVE_DIR') ?? path.join(home, 'sessions-archive'),
         workspaceFile: envPath('DSH_WORKSPACE_STORAGE') ?? path.join(home, 'storages', 'workspace.json'),
+        profilesDir: envPath('DSH_PROFILES_DIR') ?? path.join(home, 'profiles'),
     };
 }
 export function coldIndexPath(paths = dshPaths()) {
@@ -167,6 +170,11 @@ async function plan(options = {}) {
     }
     const index = await readColdIndex(paths);
     const known = new Set(index.entries.map((entry) => normalizeDshId(entry.sessionId)));
+    const superagent = await readSuperagentBindings({
+        home: paths.home,
+        profilesDir: paths.profilesDir,
+        stateDirs: options.superagentStateDirs,
+    });
     const cutoffMs = days > 0 ? Date.now() - days * 86_400_000 : undefined;
     const items = [];
     const groups = new Map();
@@ -210,17 +218,21 @@ async function plan(options = {}) {
             };
             const group = groupOf(workspaceDir);
             const isPinned = pinned.has(sessionId);
+            const superagentReason = superagentSkipReason(sessionId, superagent);
+            const isProtected = isPinned || Boolean(superagentReason);
             const tooRecent = !wanted && cutoffMs !== undefined && activeMs > cutoffMs;
             // Eligibility: manually archived (any age) OR stale past the threshold.
             // A fresh active session is not a candidate and counts towards the floor.
             if (!isArchived && tooRecent) {
                 // Still active and visible: it counts towards the pwd's floor.
-                if (!isPinned)
+                if (!isProtected)
                     group.remaining += 1;
                 continue;
             }
             if (isPinned)
                 Object.assign(item, { status: 'skipped', reason: 'pinned session' });
+            else if (superagentReason)
+                Object.assign(item, { status: 'skipped', reason: superagentReason });
             else if (known.has(sessionId))
                 Object.assign(item, { status: 'skipped', reason: 'already cold-archived' });
             else if (await isActiveLock(from, options.lockFreshMs ?? DEFAULT_LOCK_FRESH_MS))
@@ -229,11 +241,11 @@ async function plan(options = {}) {
                 Object.assign(item, { status: 'conflict', reason: 'archive target already exists' });
             items.push(item);
             if (!isArchived) {
-                // Rule two sweeps a session only when every check passes, and a pinned
-                // session never takes a slot of the floor.
+                // Rule two sweeps a session only when every check passes; pinned and
+                // SuperAgent-bound sessions never take a slot of the floor.
                 if (item.status === 'eligible')
                     group.candidates.push(item);
-                else if (!isPinned)
+                else if (!isProtected)
                     group.remaining += 1;
             }
         }
@@ -262,6 +274,7 @@ async function plan(options = {}) {
         eligible: items.filter((item) => item.status === 'eligible'),
         skipped: items.filter((item) => item.status !== 'eligible'),
         bytes: items.filter((item) => item.status === 'eligible').reduce((sum, item) => sum + item.sizeBytes, 0),
+        ...(superagent.warnings.length > 0 ? { warnings: superagent.warnings } : {}),
     };
 }
 /** Read-only preview: creates no directories and changes no DSH state. */
@@ -369,15 +382,45 @@ export async function restoreSession(options) {
     try {
         await moveDir(entry.archivePath, to);
         moved = true;
-        if (state.raw) {
-            const parsed = structuredClone(state.parsed);
-            const global = (parsed.global ??= {});
-            global.archivedSessionIds = state.archived.filter((id) => normalizeDshId(id) !== sessionId);
-            const backupPath = `${paths.workspaceFile}.restore-backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-            await writeAtomic(backupPath, state.raw);
-            result.backupPath = backupPath;
-            await writeAtomic(paths.workspaceFile, `${JSON.stringify(parsed, null, 2)}\n`);
-            workspaceWritten = true;
+        const storageId = storageDshId(sessionId);
+        const hostOutcome = options.unarchiveHost
+            ? await options.unarchiveHost(storageId)
+            : await unarchiveViaHost({
+                sessionId: storageId,
+                paths,
+                documentArchived: state.archived,
+                ...(options.hostUrl ? { hostUrls: [options.hostUrl] } : {}),
+                ...(options.discoverHostPorts ? { discoverPorts: options.discoverHostPorts } : {}),
+            });
+        if (hostOutcome.status === 'synced') {
+            if (hostOutcome.origin === 'in-process') {
+                result.registrySync = 'host-service';
+            }
+            else {
+                result.registrySync = 'host-rpc';
+                result.hostOrigin = hostOutcome.origin;
+            }
+        }
+        else {
+            if (hostOutcome.status === 'failed') {
+                if (hostOutcome.origin && hostOutcome.origin !== 'in-process')
+                    result.hostOrigin = hostOutcome.origin;
+                result.warning = `无法同步运行中的 DSH Host 取消归档（${hostOutcome.error}）；已仅修改磁盘 workspace.json，运行中的 Host 可能会在下次落盘时覆写，请在 DSH 中取消归档或重启 DSH`;
+            }
+            if (state.raw) {
+                const parsed = structuredClone(state.parsed);
+                const global = (parsed.global ??= {});
+                global.archivedSessionIds = state.archived.filter((id) => normalizeDshId(id) !== sessionId);
+                const backupPath = `${paths.workspaceFile}.restore-backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+                await writeAtomic(backupPath, state.raw);
+                result.backupPath = backupPath;
+                await writeAtomic(paths.workspaceFile, `${JSON.stringify(parsed, null, 2)}\n`);
+                workspaceWritten = true;
+                result.registrySync = 'disk';
+            }
+            else {
+                result.registrySync = 'skipped';
+            }
         }
         const next = {
             version: INDEX_VERSION,

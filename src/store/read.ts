@@ -116,6 +116,10 @@ export function listSessionRows(db: DatabaseSync, query: ListQuery): SessionRow[
  * `turnStartsFrom`; only the source of the indices differs.
  */
 export function turnStartsOf(db: DatabaseSync, sessionId: string, eventCount: number): number[] {
+  const ranges = db
+    .prepare('SELECT start_idx FROM turn_ranges WHERE session_id = ? ORDER BY no')
+    .all(sessionId) as unknown as { start_idx: number }[];
+  if (ranges.length) return ranges.map((row) => row.start_idx);
   const rows = db
     .prepare(
       `SELECT idx FROM events
