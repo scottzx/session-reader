@@ -1,15 +1,19 @@
 export type {
   AgentProvider,
   BackgroundTask,
+  DelegationRecord,
   DigestFocus,
   FileChange,
   FileTouch,
   GitCommit,
   ProviderStats,
+  SessionMessageRecord,
   SessionOverview,
   SessionStats,
   StepItem,
   StepSnapshot,
+  TodoHistoryItem,
+  TodoTrajectory,
   TokenUsage,
   AsyncJob,
   CommandRecord,
@@ -57,16 +61,20 @@ export {
   type BuildTrajectoryOptions,
   type SessionTrajectory,
   type SessionTrajectoryTurn,
+  type TrajectoryView,
 } from './trajectory.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
 export {
   commandLedger,
+  delegationLedger,
   displayPath,
   errorLedger,
   fileLedger,
   jobCounts,
   jobLedger,
+  messageLedger,
+  todoTrajectory,
 } from './ledger.js';
 export {
   eventDetail,

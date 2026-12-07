@@ -186,3 +186,325 @@ export function displayPath(record, workspace) {
         return `${record.host}:${record.path}`;
     return workspace && isInside(workspace, record.path) ? path.relative(workspace, record.path) : record.path;
 }
+const CLOSED_TODO = new Set(['done', 'completed', 'cancelled', 'canceled', 'skipped']);
+function normalizeTodoStatus(raw) {
+    const value = typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : 'pending';
+    return value === 'completed' ? 'done' : value;
+}
+function todoItemsFrom(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const items = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+        const record = entry;
+        const title = typeof record.title === 'string' && record.title.trim()
+            ? record.title.trim()
+            : (typeof record.content === 'string' && record.content.trim()
+                ? record.content.trim()
+                : (typeof record.step === 'string' && record.step.trim() ? record.step.trim() : ''));
+        if (!title)
+            continue;
+        items.push({ title, status: normalizeTodoStatus(record.status) });
+    }
+    return items;
+}
+function extractToolTodoSnapshot(event) {
+    if (event.kind !== 'tool_call' || !event.toolArgs)
+        return undefined;
+    const name = (event.toolName ?? '').toLowerCase();
+    if (name === 'update_steps') {
+        const items = todoItemsFrom(event.toolArgs.steps);
+        return items.length ? items : undefined;
+    }
+    if (name === 'todowrite' || name === 'todo_write') {
+        const items = todoItemsFrom(event.toolArgs.todos);
+        return items.length ? items : undefined;
+    }
+    if (name === 'update_plan') {
+        const items = todoItemsFrom(event.toolArgs.plan);
+        return items.length ? items : undefined;
+    }
+    return undefined;
+}
+/**
+ * Deterministic session-wide todo/step milestone trajectory across providers
+ * (DSH ACP `update_steps`, native DSH `todo/write`, Claude `TodoWrite`, Codex `update_plan`).
+ * Deduplicates mirrored `todo/write` + `update_steps` snapshots within the same turn.
+ */
+export function todoTrajectory(session) {
+    const toTurn = turnOf(session);
+    const toolSnaps = [];
+    const toolTurns = new Set();
+    for (const event of session.turns) {
+        const items = extractToolTodoSnapshot(event);
+        if (!items)
+            continue;
+        const turn = toTurn(event.index) || undefined;
+        if (turn !== undefined)
+            toolTurns.add(turn);
+        toolSnaps.push({
+            items,
+            ...(turn !== undefined ? { turn } : {}),
+            eventIndex: event.index,
+            ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+        });
+    }
+    const nativeSnaps = [];
+    const providerSnaps = session.stats.stepSnapshots?.length
+        ? session.stats.stepSnapshots
+        : (session.stats.steps?.items.length ? [session.stats.steps] : []);
+    for (const snap of providerSnaps) {
+        const items = todoItemsFrom(snap.items);
+        if (!items.length)
+            continue;
+        const turn = snap.turn ?? (snap.eventIndex !== undefined ? toTurn(snap.eventIndex) || undefined : undefined);
+        // Avoid replaying DSH's mirrored `todo/write` when the same turn already has `update_steps`.
+        if (turn !== undefined && toolTurns.has(turn))
+            continue;
+        nativeSnaps.push({
+            items,
+            ...(turn !== undefined ? { turn } : {}),
+            ...(snap.eventIndex !== undefined ? { eventIndex: snap.eventIndex } : {}),
+            ...(snap.timestamp ? { timestamp: snap.timestamp } : {}),
+        });
+    }
+    const combined = [...toolSnaps, ...nativeSnaps].sort((a, b) => {
+        const ai = a.eventIndex ?? Number.MAX_SAFE_INTEGER;
+        const bi = b.eventIndex ?? Number.MAX_SAFE_INTEGER;
+        if (ai !== bi)
+            return ai - bi;
+        return Date.parse(a.timestamp ?? '') - Date.parse(b.timestamp ?? '');
+    });
+    if (!combined.length)
+        return undefined;
+    const byTitle = new Map();
+    let prevState = new Map();
+    let prevKey;
+    let snapshots = 0;
+    let created = 0;
+    let updated = 0;
+    let closed = 0;
+    let latestTitles = new Set();
+    for (const snap of combined) {
+        const key = JSON.stringify(snap.items);
+        if (key === prevKey)
+            continue;
+        prevKey = key;
+        snapshots += 1;
+        const nextState = new Map();
+        const currentTitles = new Set();
+        for (const item of snap.items) {
+            currentTitles.add(item.title);
+            nextState.set(item.title, item.status);
+            const existing = byTitle.get(item.title);
+            if (!existing) {
+                byTitle.set(item.title, {
+                    title: item.title,
+                    status: item.status,
+                    ...(snap.turn !== undefined ? { firstTurn: snap.turn, lastTurn: snap.turn } : {}),
+                    ...(snap.eventIndex !== undefined ? { firstEventIndex: snap.eventIndex, lastEventIndex: snap.eventIndex } : {}),
+                    ...(snap.timestamp ? { firstSeenAt: snap.timestamp, lastUpdatedAt: snap.timestamp } : {}),
+                    transitions: [item.status],
+                    inLatest: false,
+                });
+            }
+            else if (existing.status !== item.status) {
+                existing.status = item.status;
+                if (existing.transitions.at(-1) !== item.status)
+                    existing.transitions.push(item.status);
+                if (snap.turn !== undefined)
+                    existing.lastTurn = snap.turn;
+                if (snap.eventIndex !== undefined)
+                    existing.lastEventIndex = snap.eventIndex;
+                if (snap.timestamp)
+                    existing.lastUpdatedAt = snap.timestamp;
+            }
+        }
+        for (const [title, status] of nextState) {
+            if (!prevState.has(title)) {
+                created += 1;
+                if (CLOSED_TODO.has(status))
+                    closed += 1;
+            }
+            else {
+                const oldStatus = prevState.get(title);
+                if (oldStatus !== status) {
+                    if (!CLOSED_TODO.has(oldStatus) && CLOSED_TODO.has(status))
+                        closed += 1;
+                    else
+                        updated += 1;
+                }
+            }
+        }
+        for (const [title, oldStatus] of prevState) {
+            if (!nextState.has(title) && !CLOSED_TODO.has(oldStatus))
+                closed += 1;
+        }
+        prevState = nextState;
+        latestTitles = currentTitles;
+    }
+    const items = [...byTitle.values()].map((item) => ({
+        ...item,
+        inLatest: latestTitles.has(item.title),
+    }));
+    const counts = { done: 0, in_progress: 0, pending: 0, skipped: 0, failed: 0, other: 0 };
+    for (const item of items) {
+        if (item.status === 'done')
+            counts.done += 1;
+        else if (item.status === 'in_progress')
+            counts.in_progress += 1;
+        else if (item.status === 'pending')
+            counts.pending += 1;
+        else if (item.status === 'skipped')
+            counts.skipped += 1;
+        else if (item.status === 'failed')
+            counts.failed += 1;
+        else
+            counts.other += 1;
+    }
+    return {
+        total: items.length,
+        counts,
+        events: { snapshots, created, updated, closed },
+        items,
+    };
+}
+function asRecord(value) {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+}
+function firstString(obj, ...keys) {
+    if (!obj)
+        return undefined;
+    for (const key of keys) {
+        const value = obj[key];
+        if (typeof value === 'string' && value.trim())
+            return value.trim();
+    }
+    return undefined;
+}
+function parseJsonObject(text) {
+    if (!text)
+        return undefined;
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{'))
+        return undefined;
+    try {
+        return asRecord(JSON.parse(trimmed));
+    }
+    catch {
+        return undefined;
+    }
+}
+function extractResultField(text, key) {
+    const parsed = parseJsonObject(text);
+    const direct = firstString(parsed, key);
+    if (direct)
+        return direct;
+    const receipt = asRecord(parsed?.receipt);
+    const nested = firstString(receipt, key);
+    if (nested)
+        return nested;
+    if (!text)
+        return undefined;
+    const regex = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`);
+    return regex.exec(text)?.[1];
+}
+function unwrapDreamMateCall(event) {
+    if (event.kind !== 'tool_call' || !event.toolName)
+        return undefined;
+    const args = asRecord(event.toolArgs) ?? {};
+    const lower = event.toolName.toLowerCase();
+    if (lower === 'dreammate_invoke' || lower.endsWith('_dreammate_invoke')) {
+        const method = firstString(args, 'method', 'capability');
+        const params = asRecord(args.params) ?? args;
+        return { tool: event.toolName, ...(method ? { method } : {}), params };
+    }
+    return { tool: event.toolName, params: args };
+}
+const DELEGATION_METHOD_RE = /(?:^|\.)(?:a2a_task_dispatch|execution_submit)$/i;
+const DELEGATION_TOOL_RE = /^(?:(?:mcp_[^_]+_)?(?:a2a_task_dispatch|execution_submit)|invoke_subagent|task|agent)$/i;
+const MESSAGE_METHOD_RE = /(?:^|\.)(?:conversation_send|conversation_reply|a2a_session_message_send)$/i;
+const MESSAGE_TOOL_RE = /(?:^|_)(?:conversation_send|conversation_reply|a2a_session_message_send)$/i;
+/** Observed outbound task delegations and subagent dispatches (facts only; never infers remote outcomes). */
+export function delegationLedger(session) {
+    const toTurn = turnOf(session);
+    const records = [];
+    for (const event of session.turns) {
+        const call = unwrapDreamMateCall(event);
+        if (!call)
+            continue;
+        const matched = call.method
+            ? DELEGATION_METHOD_RE.test(call.method)
+            : DELEGATION_TOOL_RE.test(call.tool);
+        if (!matched)
+            continue;
+        const params = call.params;
+        const title = firstString(params, 'title', 'Role', 'description', 'toolSummary');
+        const purpose = firstString(params, 'purpose', 'subagent_type', 'TypeName');
+        const roleId = firstString(params, 'roleId', 'Role');
+        const targetId = firstString(params, 'targetId', 'TypeName');
+        const results = toolResults(session.turns, event);
+        const result = results.at(-1);
+        const jobId = extractResultField(result?.toolResult, 'jobId')
+            ?? extractResultField(result?.toolResult, 'conversationId');
+        const ok = result ? result.isError !== true : undefined;
+        records.push({
+            tool: call.tool,
+            ...(call.method ? { method: call.method } : {}),
+            ...(title ? { title: oneLine(title, 160) } : {}),
+            ...(purpose ? { purpose: oneLine(purpose, 80) } : {}),
+            ...(roleId ? { roleId } : {}),
+            ...(targetId ? { targetId } : {}),
+            ...(jobId ? { jobId } : {}),
+            ...(ok !== undefined ? { ok } : {}),
+            turn: toTurn(event.index),
+            eventIndex: event.index,
+            ...(event.callId ? { callId: event.callId } : {}),
+            ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+        });
+    }
+    return records;
+}
+/** Observed outbound cross-session messages and replies recorded in this session. */
+export function messageLedger(session) {
+    const toTurn = turnOf(session);
+    const records = [];
+    for (const event of session.turns) {
+        const call = unwrapDreamMateCall(event);
+        if (!call)
+            continue;
+        const matched = call.method
+            ? MESSAGE_METHOD_RE.test(call.method)
+            : MESSAGE_TOOL_RE.test(call.tool);
+        if (!matched)
+            continue;
+        const params = call.params;
+        const results = toolResults(session.turns, event);
+        const result = results.at(-1);
+        const toSessionId = firstString(params, 'toSessionId')
+            ?? extractResultField(result?.toolResult, 'toSessionId');
+        const replyToMessageId = firstString(params, 'replyToMessageId');
+        const summaryRaw = firstString(params, 'summary') ?? firstString(params, 'text');
+        const summary = summaryRaw ? oneLine(summaryRaw, 160) : undefined;
+        const expectsReply = typeof params.expectsReply === 'boolean' ? params.expectsReply : undefined;
+        const messageId = extractResultField(result?.toolResult, 'messageId');
+        const ok = result ? result.isError !== true : undefined;
+        records.push({
+            tool: call.method ?? call.tool,
+            direction: 'sent',
+            ...(toSessionId ? { toSessionId } : {}),
+            ...(replyToMessageId ? { replyToMessageId } : {}),
+            ...(summary ? { summary } : {}),
+            ...(expectsReply !== undefined ? { expectsReply } : {}),
+            ...(messageId ? { messageId } : {}),
+            ...(ok !== undefined ? { ok } : {}),
+            turn: toTurn(event.index),
+            eventIndex: event.index,
+            ...(event.callId ? { callId: event.callId } : {}),
+            ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+        });
+    }
+    return records;
+}

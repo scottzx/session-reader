@@ -12,6 +12,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { listRecentSessions, loadSession } from '../resolver.js';
 import { buildOverview } from '../overview.js';
+import { buildSessionTrajectory } from '../trajectory.js';
 import { retrieveSessions } from '../retrieval.js';
 import { canonicalizePath } from '../util/paths.js';
 import type { AgentProvider, TurnKind } from '../types.js';
@@ -140,6 +141,67 @@ async function route(ctx: Ctx): Promise<{ status: number; body: unknown }> {
     return { status: 200, body: meta };
   }
 
+  const trajectoryRoute = /^\/v1\/sessions\/([^/]+)\/trajectory$/.exec(pathname);
+  if (trajectoryRoute) {
+    const id = decodeURIComponent(trajectoryRoute[1]!);
+    const viewRaw = q(ctx, 'view');
+    if (viewRaw !== undefined && viewRaw !== 'handoff' && viewRaw !== 'brief' && viewRaw !== 'full') {
+      return { status: 400, body: { error: 'view must be handoff, brief or full' } };
+    }
+    const formatRaw = q(ctx, 'format');
+    if (formatRaw !== undefined && formatRaw !== 'markdown' && formatRaw !== 'structured' && formatRaw !== 'both') {
+      return { status: 400, body: { error: 'format must be markdown, structured or both' } };
+    }
+    const format = formatRaw ?? 'both';
+    const maxCharsRaw = q(ctx, 'maxChars');
+    const maxChars = maxCharsRaw === undefined ? undefined : Number(maxCharsRaw);
+    if (maxCharsRaw !== undefined && (!Number.isInteger(maxChars) || (maxChars ?? 0) <= 0)) {
+      return { status: 400, body: { error: 'maxChars must be a positive integer' } };
+    }
+    const maxTurnsRaw = q(ctx, 'maxTurns');
+    const maxTurns = maxTurnsRaw === undefined ? undefined : Number(maxTurnsRaw);
+    if (maxTurnsRaw !== undefined && (!Number.isInteger(maxTurns) || (maxTurns ?? 0) <= 0)) {
+      return { status: 400, body: { error: 'maxTurns must be a positive integer' } };
+    }
+    const redactRaw = q(ctx, 'redact');
+    const redact = redactRaw === 'false' ? false : true;
+    const session = await loadSession(id, { useIndex: true });
+    await noteRead('trajectory', id, ctx.caller);
+    const uri = sessionUri(identity.name, session.ref.provider, session.ref.id);
+    const trajectory = buildSessionTrajectory(session, {
+      view: viewRaw === 'handoff' || viewRaw === 'full' ? viewRaw : 'brief',
+      ...(maxChars !== undefined ? { maxChars } : {}),
+      ...(maxTurns !== undefined ? { maxTurns } : {}),
+      redact,
+    });
+    if (format === 'markdown') {
+      return {
+        status: 200,
+        body: {
+          uri,
+          format,
+          schemaVersion: trajectory.schemaVersion,
+          view: trajectory.view,
+          redacted: trajectory.redacted,
+          redactionCount: trajectory.redactionCount,
+          session: trajectory.session,
+          stats: trajectory.stats,
+          ...(trajectory.steps ? { steps: trajectory.steps } : {}),
+          ...(trajectory.todos ? { todosSummary: { total: trajectory.todos.total, counts: trajectory.todos.counts, events: trajectory.todos.events } } : {}),
+          truncated: trajectory.truncated,
+          charBudget: trajectory.charBudget,
+          charCount: trajectory.charCount,
+          markdown: trajectory.markdown,
+        },
+      };
+    }
+    if (format === 'structured') {
+      const { markdown: _md, ...structured } = trajectory;
+      return { status: 200, body: { uri, format, ...structured } };
+    }
+    return { status: 200, body: { uri, ...trajectory } };
+  }
+
   const detail = /^\/v1\/sessions\/([^/]+)(\/turns)?$/.exec(pathname);
   if (detail) {
     const id = decodeURIComponent(detail[1]!);
@@ -158,10 +220,43 @@ async function route(ctx: Ctx): Promise<{ status: number; body: unknown }> {
       await noteRead('turns', id, ctx.caller);
       return { status: 200, body: { uri: sessionUri(identity.name, directory.session.provider, directory.session.id), turns: directory.turns } };
     }
+    const formatRaw = q(ctx, 'format');
+    if (formatRaw !== undefined && formatRaw !== 'markdown' && formatRaw !== 'structured' && formatRaw !== 'both') {
+      return { status: 400, body: { error: 'format must be markdown, structured or both' } };
+    }
+    const format = formatRaw ?? 'both';
     const session = await loadSession(id, { useIndex: true });
     await noteRead(wantTurns ? 'turns' : 'overview', id, ctx.caller);
     const uri = sessionUri(identity.name, session.ref.provider, session.ref.id);
-    return { status: 200, body: { uri, ...buildOverview(session) } };
+    const overview = buildOverview(session);
+    if (format === 'markdown') {
+      return {
+        status: 200,
+        body: {
+          uri,
+          format,
+          session: overview.session,
+          stats: {
+            turns: overview.stats.turns,
+            events: overview.stats.events,
+            filesChanged: overview.stats.filesChanged,
+            commands: overview.stats.commands,
+            errors: overview.stats.errors,
+            commits: overview.stats.commits.length,
+            models: overview.stats.models,
+            ...(overview.stats.tokens ? { tokens: overview.stats.tokens } : {}),
+          },
+          ...(overview.steps ? { steps: overview.steps } : {}),
+          ...(overview.todos ? { todosSummary: { total: overview.todos.total, counts: overview.todos.counts, events: overview.todos.events } } : {}),
+          markdown: overview.markdown,
+        },
+      };
+    }
+    if (format === 'structured') {
+      const { markdown: _md, ...structured } = overview;
+      return { status: 200, body: { uri, format, ...structured } };
+    }
+    return { status: 200, body: { uri, ...overview } };
   }
 
   if (pathname === '/v1/search') {
@@ -264,7 +359,10 @@ function invokeToUrl(origin: string, method: string, params: Record<string, unkn
     case 'sessions.read': {
       const id = requireId();
       if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
-      return { url: new URL(`/v1/sessions/${encodeURIComponent(id)}`, origin) };
+      const target = new URL(`/v1/sessions/${encodeURIComponent(id)}`, origin);
+      // DreamMate POST /invoke serves agents by default: avoid duplicating structured arrays + markdown.
+      setParam(target.searchParams, 'format', params.format ?? 'markdown');
+      return { url: target };
     }
     case 'sessions.turns': {
       const id = requireId();
@@ -298,6 +396,17 @@ function invokeToUrl(origin: string, method: string, params: Record<string, unkn
       const target = new URL(`/v1/sessions/${encodeURIComponent(id)}/metadata`, origin);
       setParam(target.searchParams, 'provider', params.provider);
       setParam(target.searchParams, 'maxBytes', params.maxBytes);
+      return { url: target };
+    }
+    case 'sessions.trajectory': {
+      const id = requireId();
+      if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
+      const target = new URL(`/v1/sessions/${encodeURIComponent(id)}/trajectory`, origin);
+      setParam(target.searchParams, 'view', params.view);
+      setParam(target.searchParams, 'format', params.format ?? 'markdown');
+      setParam(target.searchParams, 'maxChars', params.maxChars);
+      setParam(target.searchParams, 'maxTurns', params.maxTurns);
+      setParam(target.searchParams, 'redact', params.redact);
       return { url: target };
     }
     case 'sessions.search': {

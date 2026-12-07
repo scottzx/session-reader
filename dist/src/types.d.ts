@@ -179,6 +179,74 @@ export interface StepSnapshot {
     eventIndex?: number;
     timestamp?: string;
 }
+/** Lifecycle summary of a single deduplicated todo/step item across the whole session. */
+export interface TodoHistoryItem {
+    title: string;
+    status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string;
+    firstTurn?: number;
+    firstEventIndex?: number;
+    firstSeenAt?: string;
+    lastTurn?: number;
+    lastEventIndex?: number;
+    lastUpdatedAt?: string;
+    /** Deduplicated sequence of observed statuses, e.g. `['pending', 'in_progress', 'done']`. */
+    transitions: string[];
+    /** Whether this item is still present in the latest checklist snapshot. */
+    inLatest: boolean;
+}
+/** Session-wide todo milestone trajectory derived deterministically from todo/step snapshots. */
+export interface TodoTrajectory {
+    /** Distinct todo items observed across the entire session. */
+    total: number;
+    /** Final status breakdown across all distinct items. */
+    counts: {
+        done: number;
+        in_progress: number;
+        pending: number;
+        skipped: number;
+        failed: number;
+        other: number;
+    };
+    /** Cumulative lifecycle activity across deduplicated snapshots. */
+    events: {
+        snapshots: number;
+        created: number;
+        updated: number;
+        closed: number;
+    };
+    /** Distinct todo items in order of first appearance. */
+    items: TodoHistoryItem[];
+}
+/** An observed outbound task delegation / subagent dispatch made during this session. */
+export interface DelegationRecord {
+    tool: string;
+    method?: string;
+    title?: string;
+    purpose?: string;
+    roleId?: string;
+    targetId?: string;
+    jobId?: string;
+    ok?: boolean;
+    turn: number;
+    eventIndex: number;
+    callId?: string;
+    timestamp?: string;
+}
+/** An observed cross-session message sent or replied to during this session. */
+export interface SessionMessageRecord {
+    tool: string;
+    direction: 'sent';
+    toSessionId?: string;
+    replyToMessageId?: string;
+    summary?: string;
+    expectsReply?: boolean;
+    messageId?: string;
+    ok?: boolean;
+    turn: number;
+    eventIndex: number;
+    callId?: string;
+    timestamp?: string;
+}
 /** Structured facts a provider records natively — never inferred by us. */
 export interface ProviderStats {
     tokens?: TokenUsage;
@@ -199,6 +267,8 @@ export interface ProviderStats {
     commands: CommandRecord[];
     /** Latest step/todo checklist snapshot recorded in the session, when present. */
     steps?: StepSnapshot;
+    /** Chronological provider-native todo/step snapshots (e.g. DSH `todo/write`), deduplicated on change. */
+    stepSnapshots?: StepSnapshot[];
     /** Counts of anything else worth surfacing: images viewed, compactions… */
     extras: Record<string, number>;
 }
@@ -312,6 +382,12 @@ export interface SessionOverview {
     pitfalls: string[];
     /** Latest checklist/todo snapshot (`update_steps` / `todo/write`), when present. */
     steps?: StepSnapshot;
+    /** Full session-wide todo milestone trajectory, when present. */
+    todos?: TodoTrajectory;
+    /** Outbound task delegations / subagent dispatches observed in this session. */
+    delegations?: DelegationRecord[];
+    /** Outbound cross-session messages observed in this session. */
+    messages?: SessionMessageRecord[];
     lastWord: string;
     markdown: string;
 }

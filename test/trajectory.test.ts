@@ -216,7 +216,7 @@ test('1session trajectory rejects an invalid --view and non-positive numeric fla
 
   const badView = await run(['trajectory', 'x', '--view', 'bogus', '--no-index']);
   assert.notEqual(badView.code, 0);
-  assert.match(badView.stderr, /--view must be brief or full/);
+  assert.match(badView.stderr, /--view must be handoff, brief or full/);
 
   const zeroChars = await run(['trajectory', 'x', '--max-chars', '0', '--no-index']);
   assert.notEqual(zeroChars.code, 0);
@@ -252,4 +252,125 @@ test('resolveSession resolves a session-<uuid> prefixed id against the bare uuid
   } finally {
     adapters.splice(0, adapters.length, ...original);
   }
+});
+
+test('buildSessionTrajectory includes redacted todo trajectory, delegations, and cross-session messages across turns', () => {
+  const session: NormalizedSession = {
+    ref: {
+      id: 'traj-collab-1',
+      provider: 'dsh',
+      path: '/tmp/traj-collab-1.jsonl',
+      workspace: '/tmp/ws',
+      title: 'Multi-turn handoff session',
+      createdAt: '2026-12-07T08:00:00.000Z',
+      updatedAt: '2026-12-07T08:10:00.000Z',
+    },
+    artifacts: [],
+    stats: {
+      models: ['antigravity'],
+      branches: ['main'],
+      fileChanges: [],
+      uploads: [],
+      backgroundTasks: [],
+      turnBoundaries: [],
+      commands: [],
+      extras: {},
+    },
+    turns: [
+      { id: 't#0', index: 0, kind: 'user', text: 'Run PR-T1 and PR-T2', timestamp: '2026-12-07T08:00:01.000Z' },
+      {
+        id: 't#1', index: 1, kind: 'tool_call', callId: 'c1', toolName: 'update_steps',
+        toolArgs: {
+          steps: [
+            { title: 'Ship PR-T1 with token=sk-secretvalue1234567890', status: 'in_progress' },
+            { title: 'Ship PR-T2', status: 'pending' },
+          ],
+        },
+        timestamp: '2026-12-07T08:00:05.000Z',
+      },
+      { id: 't#2', index: 2, kind: 'tool_result', callId: 'c1', toolResult: 'OK', isError: false, timestamp: '2026-12-07T08:00:06.000Z' },
+      {
+        id: 't#3', index: 3, kind: 'tool_call', callId: 'c2', toolName: 'mcp_dreammate-node_dreammate_invoke',
+        toolArgs: {
+          service_id: 'mcp-a2a-approval',
+          method: 'mcp-a2a-approval.a2a_task_dispatch',
+          params: { title: 'PR-T1 worker ghp_secret1234567890', purpose: 'pr-delivery-worker', roleId: 'pr-delivery', targetId: 'legacy:scott-mac-dsh' },
+        },
+        timestamp: '2026-12-07T08:01:00.000Z',
+      },
+      {
+        id: 't#4', index: 4, kind: 'tool_result', callId: 'c2',
+        toolResult: JSON.stringify({ jobId: 'job-1111-2222' }),
+        isError: false, timestamp: '2026-12-07T08:01:01.000Z',
+      },
+      {
+        id: 't#5', index: 5, kind: 'tool_call', callId: 'c3', toolName: 'mcp_oneagents-conversation_conversation_send',
+        toolArgs: { toSessionId: 'session-peer-1', summary: 'Aligned PR-T1 Bearer tok_secret999', expectsReply: true },
+        timestamp: '2026-12-07T08:02:00.000Z',
+      },
+      {
+        id: 't#6', index: 6, kind: 'tool_result', callId: 'c3',
+        toolResult: JSON.stringify({ messageId: 'session-msg:msg-1', toSessionId: 'session-peer-1' }),
+        isError: false, timestamp: '2026-12-07T08:02:01.000Z',
+      },
+      { id: 't#7', index: 7, kind: 'assistant', text: 'PR-T1 dispatched.', timestamp: '2026-12-07T08:02:10.000Z' },
+      { id: 't#8', index: 8, kind: 'user', text: 'Move on to PR-T2 and PR-T3', timestamp: '2026-12-07T08:05:00.000Z' },
+      {
+        id: 't#9', index: 9, kind: 'tool_call', callId: 'c4', toolName: 'update_steps',
+        toolArgs: {
+          steps: [
+            { title: 'Ship PR-T1 with token=sk-secretvalue1234567890', status: 'done' },
+            { title: 'Ship PR-T2', status: 'in_progress' },
+          ],
+        },
+        timestamp: '2026-12-07T08:05:10.000Z',
+      },
+      { id: 't#10', index: 10, kind: 'tool_result', callId: 'c4', toolResult: 'OK', isError: false, timestamp: '2026-12-07T08:05:11.000Z' },
+      {
+        id: 't#11', index: 11, kind: 'tool_call', callId: 'c5', toolName: 'update_steps',
+        toolArgs: {
+          steps: [
+            { title: 'Ship PR-T2', status: 'done' },
+            { title: 'Ship PR-T3', status: 'pending' },
+          ],
+        },
+        timestamp: '2026-12-07T08:06:00.000Z',
+      },
+      { id: 't#12', index: 12, kind: 'tool_result', callId: 'c5', toolResult: 'OK', isError: false, timestamp: '2026-12-07T08:06:01.000Z' },
+      { id: 't#13', index: 13, kind: 'assistant', text: 'PR-T2 done; PR-T3 pending.', timestamp: '2026-12-07T08:06:10.000Z' },
+    ],
+  };
+
+  const traj = buildSessionTrajectory(session, { view: 'brief' });
+  assert.equal(traj.todos?.total, 3);
+  assert.deepEqual(traj.todos?.counts, { done: 2, in_progress: 0, pending: 1, skipped: 0, failed: 0, other: 0 });
+  assert.deepEqual(traj.todos?.events, { snapshots: 3, created: 3, updated: 1, closed: 2 });
+  assert.equal(traj.todos?.items[0]!.inLatest, false, 'earlier done milestone remains in history with inLatest=false');
+  assert.deepEqual(traj.todos?.items[0]!.transitions, ['in_progress', 'done']);
+  assert.deepEqual(traj.todos?.items[1]!.transitions, ['pending', 'in_progress', 'done']);
+  assert.equal(traj.todos?.items[1]!.firstTurn, 1);
+  assert.equal(traj.todos?.items[1]!.lastTurn, 2);
+  assert.equal(traj.delegations?.length, 1);
+  assert.equal(traj.delegations![0]!.jobId, 'job-1111-2222');
+  assert.equal(traj.delegations![0]!.ok, true);
+  assert.equal(traj.messages?.length, 1);
+  assert.equal(traj.messages![0]!.messageId, 'session-msg:msg-1');
+  assert.equal(traj.messages![0]!.toSessionId, 'session-peer-1');
+
+  const serialized = JSON.stringify(traj);
+  assert.ok(!serialized.includes('sk-secretvalue1234567890'), 'todo secret must be redacted');
+  assert.ok(!serialized.includes('ghp_secret1234567890'), 'delegation secret must be redacted');
+  assert.ok(!serialized.includes('tok_secret999'), 'message secret must be redacted');
+  assert.match(traj.markdown, /## 待办轨迹（共 3 项 · 完成 2 · 进行中 0 · 待办 1/);
+  assert.match(traj.markdown, /## 外派任务（1 次）/);
+  assert.match(traj.markdown, /## 跨会话消息（1 条）/);
+});
+
+test('buildSessionTrajectory handoff view keeps turn 1 plus the tail within an 8k budget', () => {
+  const handoff = buildSessionTrajectory(makeSession(30), { view: 'handoff' });
+  assert.equal(handoff.view, 'handoff');
+  assert.equal(handoff.charBudget, 8_000);
+  assert.ok(handoff.markdown.length <= 8_000);
+  assert.deepEqual(handoff.turns.map((turn) => turn.no), [1, 27, 28, 29, 30]);
+  assert.equal(handoff.truncated, true);
 });

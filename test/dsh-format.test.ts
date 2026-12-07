@@ -400,6 +400,12 @@ test('DSH ACP transcripts parse acpTool lifecycle, exit codes, Path edits, attem
     ]);
     assert.match(overview.markdown, /末轮进度清单（update_steps · T1 · 1\/3 完成）/);
     assert.match(overview.markdown, /\[in_progress\] Open PR #130/);
+    assert.equal(overview.todos?.total, 3, 'mirrored todo/write in same turn must not duplicate update_steps items');
+    assert.deepEqual(overview.todos?.counts, { done: 1, in_progress: 1, pending: 1, skipped: 0, failed: 0, other: 0 });
+    assert.equal(overview.todos?.events.created, 3);
+    assert.equal(overview.todos?.events.closed, 1);
+    assert.deepEqual(overview.todos?.items.map((item) => item.inLatest), [true, true, true]);
+    assert.match(overview.markdown, /## 待办轨迹（共 3 项 · 完成 1 · 进行中 1 · 待办 1｜过程：新建 3 · 推进 0 · 关闭 1）/);
 
     const turns = summarizeTurns(session);
     assert.equal(turns[0]!.commands, 2);

@@ -38,8 +38,8 @@ const USAGE = `1session — cross-agent session Read Plane
   1session files <session-id> [--group project|runtime|log|all] [--json]
   1session errors <session-id> [--json]
   1session digest <session-id> [--focus marketing|review|full] [--json]
-  1session trajectory <session-id> [--view brief|full] [--max-chars <n>] [--max-turns <n>] [--no-redact] [--json]
-                          脱敏有界的轨迹视图（默认 brief，含 markdown；--no-redact 关闭脱敏）
+  1session trajectory <session-id> [--view handoff|brief|full] [--max-chars <n>] [--max-turns <n>] [--no-redact] [--json]
+                          脱敏有界的轨迹视图（handoff 紧凑接力 / brief 默认 / full 蒸馏；--no-redact 关闭脱敏）
   1session workspace [path] [--since 24h] [--limit <n>] [--digest] [--focus <f>] [--json]
   1session index [<session-id>] [--all] [--scope <path>|cwd|global] [--force] [--since 30d]  建立/刷新索引
   1session index build|status|forget --semantic [--model qwen3|embeddinggemma2] [--session <id>] [--global] [--json]
@@ -427,10 +427,10 @@ async function main(): Promise<void> {
       const id = positional[0];
       if (!id) throw new Error('missing <session-id>');
       const viewRaw = str(flags.view);
-      if (viewRaw !== undefined && viewRaw !== 'brief' && viewRaw !== 'full') {
-        throw new Error('--view must be brief or full');
+      if (viewRaw !== undefined && viewRaw !== 'handoff' && viewRaw !== 'brief' && viewRaw !== 'full') {
+        throw new Error('--view must be handoff, brief or full');
       }
-      const view = viewRaw === 'full' ? 'full' : 'brief';
+      const view = viewRaw === 'handoff' || viewRaw === 'full' ? viewRaw : 'brief';
       const maxChars = flags['max-chars'] === undefined ? undefined : num(flags['max-chars']);
       if (flags['max-chars'] !== undefined && (maxChars === undefined || !Number.isInteger(maxChars) || maxChars <= 0)) {
         throw new Error('--max-chars must be a positive integer');

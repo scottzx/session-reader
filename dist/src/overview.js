@@ -3,7 +3,7 @@ import { clip, oneLine } from './util/text.js';
 import { analyzableCommand, fileWrites } from './writes.js';
 import { summarizeTurns } from './turns.js';
 import { classifyUserTurn } from './classify.js';
-import { commandLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger } from './ledger.js';
+import { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, todoTrajectory } from './ledger.js';
 const ABS_PATH = /(?:\/[\w.\-一-鿿]+){2,}/g;
 const SSH_HOST = /\b(?:ssh|scp|rsync)\b[^\n;|]*?\b[\w.-]+@((?:\d{1,3}(?:\.\d{1,3}){3})|(?:[\w-]+(?:\.[\w-]+)+))/g;
 const NOISE_DIR = /^\/(?:usr|bin|sbin|etc|proc|sys|dev|opt\/homebrew|Library|System)(?:\/|$)/;
@@ -177,7 +177,7 @@ function formatCount(value) {
 }
 function render(overview, session, summaries) {
     const workspace = session.ref.workspace;
-    const { session: ref, stats, goal, corrections, nudges, pastes, anchors, pitfalls } = overview;
+    const { session: ref, stats, goal, corrections, nudges, pastes, anchors, pitfalls, todos, delegations, messages } = overview;
     const files = overview.writes;
     const final = finalState(session, summaries);
     const byGroup = (group) => files.filter((file) => file.group === group);
@@ -254,7 +254,9 @@ function render(overview, session, summaries) {
         '',
     ];
     if (corrections.length) {
-        lines.push('## 指令轨迹', '', ...corrections.map((note, i) => `- **U${i + 1}** \`${note.timestamp?.slice(11, 19) ?? ''}\` ${note.text}`), '', `（另有 ${nudges} 条纯推进指令、${pastes} 条回灌的报告，已折叠）`, '');
+        const shown = corrections.slice(-15);
+        const offset = corrections.length - shown.length;
+        lines.push('## 指令轨迹', '', ...(offset > 0 ? [`- …更早 ${offset} 条转向指令已折叠（--json 查看全部 ${corrections.length} 条）`] : []), ...shown.map((note, i) => `- **U${offset + i + 1}** \`${note.timestamp?.slice(11, 19) ?? ''}\` ${note.text}`), '', `（另有 ${nudges} 条纯推进指令、${pastes} 条回灌的报告，已折叠）`, '');
     }
     lines.push('## 资源（candidate：文本中提及，非动作证据）', '', anchors.paths.length
         ? anchors.paths
@@ -274,6 +276,50 @@ function render(overview, session, summaries) {
             `${job.host ? ` @${job.host}` : ''}` +
             `${job.discoveredFrom !== undefined ? `　\`E${job.discoveredFrom}\`` : ''}` +
             `\n  ${job.evidence.join('；')}`), ...(stats.jobs.length > 12 ? [`- …另有 ${stats.jobs.length - 12} 个，用 1session jobs 查看`] : []), '');
+    }
+    if (todos?.items.length) {
+        const { total, counts, events, items } = todos;
+        const activeItems = items.filter((item) => item.inLatest || item.status === 'in_progress' || item.status === 'pending' || item.status === 'failed');
+        const doneEarlier = items.filter((item) => !activeItems.includes(item));
+        const maxDoneShown = 20;
+        const shownDone = doneEarlier.slice(-maxDoneShown);
+        const omittedDone = doneEarlier.length - shownDone.length;
+        const fmtSpan = (item) => {
+            if (item.firstTurn && item.lastTurn && item.firstTurn !== item.lastTurn)
+                return `　\`T${item.firstTurn}→T${item.lastTurn}\``;
+            if (item.lastTurn ?? item.firstTurn)
+                return `　\`T${item.lastTurn ?? item.firstTurn}\``;
+            return '';
+        };
+        const countParts = [
+            `共 ${total} 项`,
+            `完成 ${counts.done}`,
+            ...(counts.in_progress ? [`进行中 ${counts.in_progress}`] : []),
+            ...(counts.pending ? [`待办 ${counts.pending}`] : []),
+            ...(counts.skipped ? [`跳过 ${counts.skipped}`] : []),
+            ...(counts.failed ? [`失败 ${counts.failed}`] : []),
+        ];
+        lines.push(`## 待办轨迹（${countParts.join(' · ')}｜过程：新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '', ...(omittedDone > 0 ? [`- …更早已完成 ${omittedDone} 项（--json 查看全部 ${total} 项）`] : []), ...shownDone.map((item) => `- [${item.status}] ${oneLine(item.title, 140)}${fmtSpan(item)}`), ...activeItems.map((item) => `- [${item.status}] ${oneLine(item.title, 140)}${fmtSpan(item)}${item.inLatest ? '（当前）' : ''}`), '');
+    }
+    if (delegations?.length) {
+        const shown = delegations.slice(-15);
+        const omitted = delegations.length - shown.length;
+        lines.push(`## 外派任务（${delegations.length} 次）`, '', ...(omitted > 0 ? [`- …更早 ${omitted} 次（--json 查看全部）`] : []), ...shown.map((item) => {
+            const meta = [item.purpose, item.roleId, item.targetId, item.jobId ? `job ${item.jobId.slice(0, 8)}` : undefined]
+                .filter(Boolean)
+                .join(' · ');
+            const status = item.ok === false ? '[失败] ' : '';
+            return `- ${status}${item.title ?? item.method ?? item.tool}${meta ? `（${meta}）` : ''}　\`E${item.eventIndex} · T${item.turn}\``;
+        }), '');
+    }
+    if (messages?.length) {
+        const shown = messages.slice(-12);
+        const omitted = messages.length - shown.length;
+        lines.push(`## 跨会话消息（${messages.length} 条）`, '', ...(omitted > 0 ? [`- …更早 ${omitted} 条（--json 查看全部）`] : []), ...shown.map((item) => {
+            const target = item.toSessionId ? `→ ${item.toSessionId}` : item.replyToMessageId ? `↩ ${item.replyToMessageId}` : '';
+            const status = item.ok === false ? '[失败] ' : '';
+            return `- ${status}${target}${item.summary ? `：${item.summary}` : ''}　\`E${item.eventIndex} · T${item.turn}\``;
+        }), '');
     }
     if (stats.commits.length) {
         lines.push('## Git 提交', '', ...stats.commits.map((commit) => `- ${commit.sha ? `\`${commit.sha.slice(0, 7)}\` ` : ''}${commit.message}`), '');
@@ -335,6 +381,9 @@ export function buildOverview(session) {
             ...(turn !== undefined ? { turn } : {}),
         };
     }
+    const todos = todoTrajectory(session);
+    const delegations = delegationLedger(session);
+    const messages = messageLedger(session);
     const overview = {
         session: session.ref,
         stats: buildStats(session, files, summaries.length),
@@ -346,6 +395,9 @@ export function buildOverview(session) {
         writes: files,
         pitfalls: collectPitfalls(session.turns),
         ...(steps ? { steps } : {}),
+        ...(todos ? { todos } : {}),
+        ...(delegations.length ? { delegations } : {}),
+        ...(messages.length ? { messages } : {}),
         lastWord: clip(lastAssistant?.text, 800),
     };
     return { ...overview, markdown: render(overview, session, summaries) };

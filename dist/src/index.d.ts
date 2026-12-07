@@ -1,10 +1,10 @@
-export type { AgentProvider, BackgroundTask, DigestFocus, FileChange, FileTouch, GitCommit, ProviderStats, SessionOverview, SessionStats, StepItem, StepSnapshot, TokenUsage, AsyncJob, CommandRecord, FactSource, FileGroup, FileRecord, Provenance, JobStatus, TurnDetail, TurnStatus, TurnSummary, UserTurnKind, UserTurnNote, NormalizedSession, SessionArtifact, SessionDigest, SessionRef, TurnEvent, TurnKind, TurningPoint, UnifiedTimelineEntry, WorkspaceDigest, } from './types.js';
+export type { AgentProvider, BackgroundTask, DelegationRecord, DigestFocus, FileChange, FileTouch, GitCommit, ProviderStats, SessionMessageRecord, SessionOverview, SessionStats, StepItem, StepSnapshot, TodoHistoryItem, TodoTrajectory, TokenUsage, AsyncJob, CommandRecord, FactSource, FileGroup, FileRecord, Provenance, JobStatus, TurnDetail, TurnStatus, TurnSummary, UserTurnKind, UserTurnNote, NormalizedSession, SessionArtifact, SessionDigest, SessionRef, TurnEvent, TurnKind, TurningPoint, UnifiedTimelineEntry, WorkspaceDigest, } from './types.js';
 export { adapters, findResolvedByWorkspace, loadSession, type LoadOptions, findSessionsByWorkspace, listRecentSessions, listResolvedSessions, matchesArchive, parseSession, parseSince, resolveSession, type ListOptions, type ResolvedSession, } from './resolver.js';
 export { distillSession, editedFiles, shellCommand } from './distiller.js';
-export { buildSessionTrajectory, redactTrajectoryText, type BuildTrajectoryOptions, type SessionTrajectory, type SessionTrajectoryTurn, } from './trajectory.js';
+export { buildSessionTrajectory, redactTrajectoryText, type BuildTrajectoryOptions, type SessionTrajectory, type SessionTrajectoryTurn, type TrajectoryView, } from './trajectory.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
-export { commandLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, } from './ledger.js';
+export { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, todoTrajectory, } from './ledger.js';
 export { eventDetail, eventDetails, parseEventSpec, summarizeTurns, turnDetail, turnNoAt, turnStarts, turnStartsFrom, type EventDetail, } from './turns.js';
 export { analyzableCommand, fileWrites, rawCommand, stripHeredocs, resolveWritePath, type FileWrite, } from './writes.js';
 export { echoFolder, isCallerSession, mandatoryLiteral, planQuery, searchSessions, type Candidate, type QueryPlan, type SearchHit, type SearchMatch, type SearchOptions, } from './search.js';

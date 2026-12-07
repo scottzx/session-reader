@@ -264,6 +264,8 @@ export const dshAdapter = {
         let activeTurnInboxPrompt;
         let activeTurnHasUser = false;
         let latestSteps;
+        const stepSnapshots = [];
+        let lastTodoKey;
         const acpCalls = new Map();
         // An explicit `timestamp: undefined` is not the same object as one without
         // the key, and the index stores absent columns as absent — so a session read
@@ -488,12 +490,18 @@ export const dshAdapter = {
                 case 'todo/write': {
                     const items = extractStepItems(data.todos);
                     if (items.length) {
-                        latestSteps = {
+                        const snap = {
                             items,
                             source: 'todo/write',
                             ...(turns.length ? { eventIndex: turns.length - 1 } : {}),
                             ...(timestamp ? { timestamp } : {}),
                         };
+                        latestSteps = snap;
+                        const key = JSON.stringify(items);
+                        if (key !== lastTodoKey) {
+                            lastTodoKey = key;
+                            stepSnapshots.push(snap);
+                        }
                     }
                     break;
                 }
@@ -554,6 +562,7 @@ export const dshAdapter = {
             stats: {
                 ...stats,
                 ...(latestSteps ? { steps: latestSteps } : {}),
+                ...(stepSnapshots.length ? { stepSnapshots } : {}),
                 ...(tokens.input || tokens.output
                     ? {
                         tokens: {

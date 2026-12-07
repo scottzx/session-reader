@@ -3,7 +3,7 @@ export { distillSession, editedFiles, shellCommand } from './distiller.js';
 export { buildSessionTrajectory, redactTrajectoryText, } from './trajectory.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
-export { commandLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, } from './ledger.js';
+export { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, todoTrajectory, } from './ledger.js';
 export { eventDetail, eventDetails, parseEventSpec, summarizeTurns, turnDetail, turnNoAt, turnStarts, turnStartsFrom, } from './turns.js';
 export { analyzableCommand, fileWrites, rawCommand, stripHeredocs, resolveWritePath, } from './writes.js';
 export { echoFolder, isCallerSession, mandatoryLiteral, planQuery, searchSessions, } from './search.js';

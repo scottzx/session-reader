@@ -129,15 +129,24 @@ temp directories; set `SESSION_READER_NO_HOME_FALLBACK=1` to disable).
 When running inside a sandbox without direct `$HOME` filesystem access, prefer
 calling the local `session-registry` service via DreamMate `dreammate_invoke`
 (`sessions.list`, `sessions.read`, `sessions.turns`, `sessions.content`,
-`sessions.metadata`, `sessions.search`, `sessions.graph`). It exposes full
-method JSON Schemas over `dreammate_inspect` and handles read-only `POST /invoke`
-while remaining strictly read-only.
+`sessions.metadata`, `sessions.trajectory`, `sessions.search`, `sessions.graph`).
+It exposes full method JSON Schemas over `dreammate_inspect` and handles
+read-only `POST /invoke` while remaining strictly read-only. Over `POST /invoke`,
+`sessions.read` and `sessions.trajectory` default to `format: "markdown"` to
+avoid duplicating large structured arrays into agent context (pass
+`format: "structured"` for programmatic JSON without markdown, or `"both"`).
+For session handoff, use `sessions.trajectory` with `view: "handoff"` (~8k chars,
+turn 1 + tail 4 turns); use `"brief"` (24k) for review or `"full"` (120k) for
+distillation.
 
 For DSH sessions driving ACP agents (such as Antigravity), `1session` parses
 nested `acpTool` calls (and interrupted `assistant/attempt` stream chunks),
-file edits, command exit codes, and the latest `update_steps` / `todo/write`
-checklist snapshot (`overview.steps`), surfacing the exact interruption point in
-`overview` and `turns`.
+file edits, command exit codes, the latest `update_steps` / `todo/write`
+checklist snapshot (`overview.steps`), the full session-wide deduplicated todo
+milestone trajectory (`todos`: totals, status counts, created/updated/closed
+events, and per-item history), outbound delegations (`delegations` with `jobId`),
+and cross-session messages (`messages` with `messageId`). Both `overview` and
+`sessions.trajectory` surface these deterministic facts with `T<n>·E<n>` handles.
 
 **Where sessions are not the best source.** When the question is about changes
 that actually landed in a repo — a changelog, "what shipped", who touched a file

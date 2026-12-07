@@ -169,9 +169,23 @@ Set `SESSION_READER_HOME` to explicitly point at a home directory holding provid
 Layer 1. Goal (the first user request), instruction trail (every subsequent user
 turn with timestamps), end state (including the latest `update_steps` / `todo/write`
 checklist snapshot when recorded, plus DSH ACP `acpTool` calls/files/commands),
-statistics table, token accounting, and the resources the session mentioned.
+session-wide todo milestone trajectory (`todos`), observed outbound delegations
+(`delegations`) and cross-session messages (`messages`), statistics table, token
+accounting, and the resources the session mentioned.
 Sections that would require interpretation are left explicitly blank rather than
 guessed.
+
+### `trajectory <id> [--view handoff|brief|full] [--max-chars n] [--max-turns n] [--no-redact] [--json]`
+
+Deterministic, credential-redacted, character-bounded trajectory view built for
+upstream handoff or distillation consumers (also exposed over HTTP
+`GET /v1/sessions/:id/trajectory` and DreamMate `sessions.trajectory`, with
+`format: markdown|structured|both`; `POST /invoke` defaults to `markdown`).
+`--view handoff` (default 8,000 chars / 5 turns: goal + tail 4) targets compact
+session handoff; `brief` (24,000 / 40) targets routine review; `full` (120,000 /
+200) targets post-hoc distillation. Combines goal, session-wide todo milestone
+trajectory, outbound delegations, cross-session messages, git commits, sampled
+turns, deliverables, and pitfalls within `maxChars`.
 
 ### `turns <id>`
 

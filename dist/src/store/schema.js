@@ -9,7 +9,7 @@
 /** DDL layout. A bump selects a new versioned database path; old files are preserved. */
 export const SCHEMA_VERSION = 3;
 /** L1 semantics — anything in `parsers/` that changes normalized events. */
-export const PARSER_VERSION = 8;
+export const PARSER_VERSION = 9;
 /** L2 rules — `writes.ts` / `ledger.ts`. Re-derives facts from stored events. */
 export const EXTRACTOR_VERSION = 4;
 /** L3 rules — `store/edges.ts`. Re-derives edges from stored events. */

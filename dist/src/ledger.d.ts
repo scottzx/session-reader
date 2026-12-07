@@ -1,4 +1,4 @@
-import type { AsyncJob, CommandRecord, FileRecord, JobStatus, NormalizedSession } from './types.js';
+import type { AsyncJob, CommandRecord, DelegationRecord, FileRecord, JobStatus, NormalizedSession, SessionMessageRecord, TodoTrajectory } from './types.js';
 /**
  * Every shell command with whatever is known about how it went. Codex records
  * this itself; for the others we pair each call with the result that follows.
@@ -17,3 +17,13 @@ export declare function jobCounts(jobs: AsyncJob[]): Record<JobStatus, number>;
 export declare function fileLedger(session: NormalizedSession): FileRecord[];
 /** Display helper shared by the CLI: workspace-relative when possible. */
 export declare function displayPath(record: FileRecord, workspace: string | undefined): string;
+/**
+ * Deterministic session-wide todo/step milestone trajectory across providers
+ * (DSH ACP `update_steps`, native DSH `todo/write`, Claude `TodoWrite`, Codex `update_plan`).
+ * Deduplicates mirrored `todo/write` + `update_steps` snapshots within the same turn.
+ */
+export declare function todoTrajectory(session: NormalizedSession): TodoTrajectory | undefined;
+/** Observed outbound task delegations and subagent dispatches (facts only; never infers remote outcomes). */
+export declare function delegationLedger(session: NormalizedSession): DelegationRecord[];
+/** Observed outbound cross-session messages and replies recorded in this session. */
+export declare function messageLedger(session: NormalizedSession): SessionMessageRecord[];

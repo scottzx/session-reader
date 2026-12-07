@@ -1,4 +1,4 @@
-import type { AgentProvider, NormalizedSession, TurnStatus } from './types.js';
+import type { AgentProvider, DelegationRecord, GitCommit, NormalizedSession, SessionMessageRecord, StepSnapshot, TodoTrajectory, TurnStatus } from './types.js';
 export interface SessionTrajectoryTurn {
     no: number;
     timestamp?: string;
@@ -9,9 +9,10 @@ export interface SessionTrajectoryTurn {
     files?: string[];
     errors?: string[];
 }
+export type TrajectoryView = 'handoff' | 'brief' | 'full';
 export interface SessionTrajectory {
     schemaVersion: '1.0.0';
-    view: 'brief' | 'full';
+    view: TrajectoryView;
     redacted: boolean;
     redactionCount: number;
     session: {
@@ -34,6 +35,11 @@ export interface SessionTrajectory {
         models: string[];
     };
     goal: string;
+    steps?: StepSnapshot;
+    todos?: TodoTrajectory;
+    delegations?: DelegationRecord[];
+    messages?: SessionMessageRecord[];
+    commits?: GitCommit[];
     turns: SessionTrajectoryTurn[];
     deliverables: string[];
     pitfalls: string[];
@@ -43,7 +49,7 @@ export interface SessionTrajectory {
     markdown: string;
 }
 export interface BuildTrajectoryOptions {
-    view?: 'brief' | 'full';
+    view?: TrajectoryView;
     maxChars?: number;
     maxTurns?: number;
     redact?: boolean;

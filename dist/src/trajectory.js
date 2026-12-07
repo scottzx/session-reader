@@ -50,7 +50,7 @@ function unique(values) {
     return out;
 }
 /** Which turn indices survive `maxTurns`: first goal, high-signal middles, then the tail. */
-function selectTurnIndices(summaries, maxTurns, corrections) {
+function selectTurnIndices(summaries, maxTurns, corrections, tailFocus = false) {
     const n = summaries.length;
     const limit = Math.max(1, Math.floor(maxTurns));
     if (n <= limit)
@@ -58,7 +58,10 @@ function selectTurnIndices(summaries, maxTurns, corrections) {
     if (limit === 1)
         return [0];
     const chosen = new Set([0]);
-    const tailCount = Math.max(1, Math.min(limit - 1, Math.floor(limit / 4)));
+    // Handoff mode keeps turn 1 (original goal) plus the latest `limit - 1` turns.
+    const tailCount = tailFocus
+        ? Math.min(n - 1, limit - 1)
+        : Math.max(1, Math.min(limit - 1, Math.floor(limit / 4)));
     for (let i = n - tailCount; i < n; i++)
         chosen.add(i);
     const middleEnd = n - tailCount;
@@ -101,8 +104,8 @@ function turnOf(session, summary, caps, rd) {
 export function buildSessionTrajectory(session, options = {}) {
     const view = options.view ?? 'brief';
     const redact = options.redact !== false;
-    const maxChars = options.maxChars ?? (view === 'brief' ? 24_000 : 120_000);
-    const maxTurns = options.maxTurns ?? (view === 'brief' ? 40 : 200);
+    const maxChars = options.maxChars ?? (view === 'handoff' ? 8_000 : view === 'brief' ? 24_000 : 120_000);
+    const maxTurns = options.maxTurns ?? (view === 'handoff' ? 5 : view === 'brief' ? 40 : 200);
     const overview = buildOverview(session);
     const summaries = summarizeTurns(session);
     const files = fileLedger(session);
@@ -115,8 +118,8 @@ export function buildSessionTrajectory(session, options = {}) {
         return out.text;
     };
     const firstUser = session.turns.find((event) => event.kind === 'user' && event.text?.trim())?.text;
-    const goalSource = view === 'brief' ? overview.goal : clip(firstUser, 4000);
-    let goalText = rd(clip(goalSource, view === 'brief' ? 1200 : 4000));
+    const goalSource = view === 'full' ? clip(firstUser, 4000) : overview.goal;
+    let goalText = rd(clip(goalSource, view === 'handoff' ? 600 : view === 'brief' ? 1200 : 4000));
     const sessionBlock = {
         id: session.ref.id,
         provider: session.ref.provider,
@@ -135,26 +138,62 @@ export function buildSessionTrajectory(session, options = {}) {
         ...session.artifacts.map((artifact) => (artifact.path ? `${artifact.name} — ${artifact.path}` : artifact.name)),
         ...files.filter((file) => file.group === 'project').map((file) => displayPath(file, session.ref.workspace)),
     ])
-        .slice(0, view === 'brief' ? 30 : 100)
+        .slice(-(view === 'handoff' ? 12 : view === 'brief' ? 30 : 100))
         .map(rd);
     const pitfalls = unique(overview.pitfalls)
-        .slice(0, view === 'brief' ? 12 : 40)
+        .slice(-(view === 'handoff' ? 6 : view === 'brief' ? 12 : 40))
         .map(rd);
+    const steps = overview.steps
+        ? {
+            ...overview.steps,
+            items: overview.steps.items.map((item) => ({ ...item, title: rd(item.title) })),
+        }
+        : undefined;
+    const todos = overview.todos
+        ? {
+            ...overview.todos,
+            items: overview.todos.items.map((item) => ({ ...item, title: rd(item.title) })),
+        }
+        : undefined;
+    const totalDelegations = overview.delegations?.length ?? 0;
+    const delegations = totalDelegations
+        ? overview.delegations.slice(-(view === 'handoff' ? 8 : view === 'brief' ? 20 : 100)).map((item) => ({
+            ...item,
+            ...(item.title ? { title: rd(item.title) } : {}),
+            ...(item.purpose ? { purpose: rd(item.purpose) } : {}),
+        }))
+        : undefined;
+    const totalMessages = overview.messages?.length ?? 0;
+    const messages = totalMessages
+        ? overview.messages.slice(-(view === 'handoff' ? 6 : view === 'brief' ? 20 : 100)).map((item) => ({
+            ...item,
+            ...(item.summary ? { summary: rd(item.summary) } : {}),
+        }))
+        : undefined;
+    const totalCommits = overview.stats.commits.length;
+    const commits = totalCommits
+        ? overview.stats.commits.slice(-(view === 'handoff' ? 8 : view === 'brief' ? 20 : 100)).map((item) => ({
+            ...item,
+            message: rd(item.message),
+        }))
+        : undefined;
     const thinkingCount = session.turns.filter((event) => event.kind === 'thinking').length;
     const toolResultCount = session.turns.filter((event) => event.kind === 'tool_result').length;
     const stats = {
         totalTurns: summaries.length,
         includedTurns: 0,
         totalEvents: session.turns.length,
-        droppedNoiseEvents: thinkingCount + (view === 'brief' ? toolResultCount : 0),
+        droppedNoiseEvents: thinkingCount + (view === 'full' ? 0 : toolResultCount),
         filesChanged: files.length,
         commands: commandLedger(session).length,
         errors: errorLedger(session).length,
         models: unique(session.stats.models),
     };
-    let caps = view === 'brief'
-        ? { user: 800, assistant: 600, files: 12, tools: 12, errors: 6 }
-        : { user: 4000, assistant: 4000, files: 60, tools: 40, errors: 20 };
+    let caps = view === 'handoff'
+        ? { user: 400, assistant: 450, files: 8, tools: 8, errors: 4 }
+        : view === 'brief'
+            ? { user: 800, assistant: 600, files: 12, tools: 12, errors: 6 }
+            : { user: 4000, assistant: 4000, files: 60, tools: 40, errors: 20 };
     const buildTurns = (indices) => {
         let redactions = 0;
         const rdTurn = (value) => {
@@ -173,7 +212,55 @@ export function buildSessionTrajectory(session, options = {}) {
         if (sessionBlock.title)
             lines.push('', `**${sessionBlock.title}**`);
         lines.push('', `- 工作区：${sessionBlock.workspace ?? '未知'}`, `- 时间：${sessionBlock.createdAt ?? '?'} → ${sessionBlock.updatedAt ?? '?'}`, `- 规模：${stats.totalTurns} 轮（收录 ${turns.length}）· ${stats.totalEvents} 事件 · ` +
-            `文件 ${stats.filesChanged} · 命令 ${stats.commands} · 失败 ${stats.errors}`, ...(stats.models.length ? [`- 模型：${stats.models.join(', ')}`] : []), '', '## 目标', '', goalText || '（未能识别）', '', '## 轮次', '');
+            `文件 ${stats.filesChanged} · 命令 ${stats.commands} · 失败 ${stats.errors}`, ...(stats.models.length ? [`- 模型：${stats.models.join(', ')}`] : []), '', '## 目标', '', goalText || '（未能识别）', '');
+        if (todos?.items.length) {
+            const { total, counts, events, items } = todos;
+            const activeItems = items.filter((item) => item.inLatest || item.status === 'in_progress' || item.status === 'pending' || item.status === 'failed');
+            const doneEarlier = items.filter((item) => !activeItems.includes(item));
+            const maxDone = view === 'handoff' ? 6 : view === 'brief' ? 12 : 40;
+            const shownDone = doneEarlier.slice(-maxDone);
+            const omitted = doneEarlier.length - shownDone.length;
+            const fmtSpan = (item) => item.firstTurn && item.lastTurn && item.firstTurn !== item.lastTurn
+                ? ` \`T${item.firstTurn}→T${item.lastTurn}\``
+                : (item.lastTurn ?? item.firstTurn ? ` \`T${item.lastTurn ?? item.firstTurn}\`` : '');
+            lines.push(`## 待办轨迹（共 ${total} 项 · 完成 ${counts.done} · 进行中 ${counts.in_progress} · 待办 ${counts.pending}｜新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '', ...(omitted > 0 ? [`- …更早已完成 ${omitted} 项`] : []), ...shownDone.map((item) => `- [${item.status}] ${oneLine(item.title, 120)}${fmtSpan(item)}`), ...activeItems.map((item) => `- [${item.status}] ${oneLine(item.title, 120)}${fmtSpan(item)}${item.inLatest ? '（当前）' : ''}`), '');
+        }
+        if (delegations?.length) {
+            const shown = delegations.slice(-(view === 'handoff' ? 6 : view === 'brief' ? 10 : 30));
+            const omitted = totalDelegations - shown.length;
+            lines.push(`## 外派任务（${totalDelegations} 次）`, '');
+            if (omitted > 0)
+                lines.push(`- …更早 ${omitted} 次`);
+            for (const item of shown) {
+                const meta = [item.purpose, item.roleId, item.jobId ? `job ${item.jobId.slice(0, 8)}` : undefined].filter(Boolean).join(' · ');
+                lines.push(`- ${item.ok === false ? '[失败] ' : ''}${item.title ?? item.method ?? item.tool}${meta ? `（${meta}）` : ''} \`T${item.turn}·E${item.eventIndex}\``);
+            }
+            lines.push('');
+        }
+        if (messages?.length) {
+            const shown = messages.slice(-(view === 'handoff' ? 5 : view === 'brief' ? 8 : 25));
+            const omitted = totalMessages - shown.length;
+            lines.push(`## 跨会话消息（${totalMessages} 条）`, '');
+            if (omitted > 0)
+                lines.push(`- …更早 ${omitted} 条`);
+            for (const item of shown) {
+                const target = item.toSessionId ? `→ ${item.toSessionId}` : item.replyToMessageId ? `↩ ${item.replyToMessageId}` : '';
+                lines.push(`- ${item.ok === false ? '[失败] ' : ''}${target}${item.summary ? `：${item.summary}` : ''} \`T${item.turn}·E${item.eventIndex}\``);
+            }
+            lines.push('');
+        }
+        if (commits?.length) {
+            const shown = commits.slice(-(view === 'handoff' ? 6 : view === 'brief' ? 10 : 30));
+            const omitted = totalCommits - shown.length;
+            lines.push(`## Git 提交（${totalCommits}）`, '');
+            if (omitted > 0)
+                lines.push(`- …更早 ${omitted} 次提交`);
+            for (const item of shown) {
+                lines.push(`- ${item.sha ? `\`${item.sha.slice(0, 7)}\` ` : ''}${item.message}`);
+            }
+            lines.push('');
+        }
+        lines.push('## 轮次', '');
         for (const turn of turns) {
             const clock = turn.timestamp ? ` · ${turn.timestamp.slice(11, 19)}` : '';
             lines.push(`### T${turn.no} · ${turn.status}${clock}`);
@@ -194,7 +281,7 @@ export function buildSessionTrajectory(session, options = {}) {
         lines.push(...(pitfalls.length ? pitfalls.map((item) => `- ${item}`) : ['- （无）']));
         return lines.join('\n');
     };
-    const selected = selectTurnIndices(summaries, maxTurns, corrections);
+    const selected = selectTurnIndices(summaries, maxTurns, corrections, view === 'handoff');
     let active = selected;
     let built = buildTurns(active);
     let markdown = render(built.turns);
@@ -247,6 +334,11 @@ export function buildSessionTrajectory(session, options = {}) {
         session: sessionBlock,
         stats,
         goal: goalText,
+        ...(steps ? { steps } : {}),
+        ...(todos ? { todos } : {}),
+        ...(delegations ? { delegations } : {}),
+        ...(messages ? { messages } : {}),
+        ...(commits ? { commits } : {}),
         turns: built.turns,
         deliverables,
         pitfalls,

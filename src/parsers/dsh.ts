@@ -340,6 +340,8 @@ export const dshAdapter: ProviderAdapter = {
     let activeTurnInboxPrompt: string | undefined;
     let activeTurnHasUser = false;
     let latestSteps: StepSnapshot | undefined;
+    const stepSnapshots: StepSnapshot[] = [];
+    let lastTodoKey: string | undefined;
     const acpCalls = new Map<string, { callIndex: number; resultIndex?: number }>();
 
     // An explicit `timestamp: undefined` is not the same object as one without
@@ -545,12 +547,18 @@ export const dshAdapter: ProviderAdapter = {
         case 'todo/write': {
           const items = extractStepItems(data.todos);
           if (items.length) {
-            latestSteps = {
+            const snap: StepSnapshot = {
               items,
               source: 'todo/write',
               ...(turns.length ? { eventIndex: turns.length - 1 } : {}),
               ...(timestamp ? { timestamp } : {}),
             };
+            latestSteps = snap;
+            const key = JSON.stringify(items);
+            if (key !== lastTodoKey) {
+              lastTodoKey = key;
+              stepSnapshots.push(snap);
+            }
           }
           break;
         }
@@ -612,6 +620,7 @@ export const dshAdapter: ProviderAdapter = {
       stats: {
         ...stats,
         ...(latestSteps ? { steps: latestSteps } : {}),
+        ...(stepSnapshots.length ? { stepSnapshots } : {}),
         ...(tokens.input || tokens.output
           ? {
               tokens: {

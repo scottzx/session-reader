@@ -447,7 +447,19 @@ test('session-registry POST /invoke supports read-only DreamMate methods, sessio
 
   const read = await invoke('sessions.read', { sessionId: `session-${id}` });
   assert.equal(read.status, 200);
+  assert.equal(read.body.format, 'markdown', 'POST /invoke defaults to compact markdown without duplicated arrays');
   assert.equal((read.body.session as { id: string }).id, id);
+  assert.ok(typeof read.body.markdown === 'string');
+  assert.equal(read.body.writes, undefined);
+
+  const readStructured = await invoke('sessions.read', { sessionId: `session-${id}`, format: 'structured' });
+  assert.equal(readStructured.status, 200);
+  assert.equal(readStructured.body.format, 'structured');
+  assert.equal(readStructured.body.markdown, undefined);
+  assert.ok(Array.isArray(readStructured.body.writes));
+
+  const badReadFormat = await invoke('sessions.read', { sessionId: `session-${id}`, format: 'xml' });
+  assert.equal(badReadFormat.status, 400);
 
   const turns = await invoke('sessions.turns', { sessionId: `session-${id}` });
   assert.equal(turns.status, 200);
@@ -474,9 +486,37 @@ test('session-registry POST /invoke supports read-only DreamMate methods, sessio
   assert.equal(graph.status, 200);
   assert.equal(graph.body.session, `dsh:${id}`);
 
+  const traj = await invoke('sessions.trajectory', { sessionId: `session-${id}`, view: 'handoff' });
+  assert.equal(traj.status, 200);
+  assert.equal(traj.body.view, 'handoff');
+  assert.equal(traj.body.format, 'markdown');
+  assert.equal(traj.body.redacted, true);
+  assert.equal(traj.body.turns, undefined, 'markdown format omits duplicated turn array');
+  assert.equal((traj.body.session as { id: string }).id, id);
+  assert.ok(typeof traj.body.markdown === 'string' && (traj.body.markdown as string).includes('Handoff reply complete.'));
+
+  const trajStructured = await invoke('sessions.trajectory', { sessionId: `session-${id}`, view: 'brief', format: 'structured' });
+  assert.equal(trajStructured.status, 200);
+  assert.equal(trajStructured.body.format, 'structured');
+  assert.equal(trajStructured.body.markdown, undefined);
+  assert.ok(Array.isArray(trajStructured.body.turns));
+
+  const badTraj = await invoke('sessions.trajectory', { sessionId: `session-${id}`, view: 'bogus' });
+  assert.equal(badTraj.status, 400);
+
+  const getTrajRes = await fetch(`${base}/v1/sessions/session-${id}/trajectory?view=full`, {
+    headers: { authorization: 'Bearer secret-token' },
+  });
+  assert.equal(getTrajRes.status, 200);
+  const getTraj = await getTrajRes.json() as { view: string; session: { id: string }; markdown?: string; turns?: unknown[] };
+  assert.equal(getTraj.view, 'full');
+  assert.equal(getTraj.session.id, id);
+  assert.ok(typeof getTraj.markdown === 'string' && Array.isArray(getTraj.turns), 'HTTP GET defaults to format=both');
+
   const manifestRes = await fetch(`${base}/manifest`, { headers: { authorization: 'Bearer secret-token' } });
   const manifest = await manifestRes.json() as { services: { methods?: Record<string, unknown>; capabilities?: string[] }[] };
   assert.deepEqual(manifest.services[0]!.capabilities, [...SESSION_CAPABILITIES]);
   assert.ok(manifest.services[0]!.methods?.['sessions.content']);
   assert.ok(manifest.services[0]!.methods?.['sessions.metadata']);
+  assert.ok(manifest.services[0]!.methods?.['sessions.trajectory']);
 });
