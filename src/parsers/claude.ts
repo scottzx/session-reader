@@ -1,9 +1,8 @@
 import { sourceEvents, existingTitles } from './source.js';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { readJsonl } from '../util/jsonl.js';
-import { canonicalizePath } from '../util/paths.js';
+import { canonicalizePath, sessionHome } from '../util/paths.js';
 import { oneLine, stripPromptEnvelope } from '../util/text.js';
 import {
   emptyProviderStats,
@@ -14,7 +13,7 @@ import {
 } from '../types.js';
 import { toolArgsOf, type ProviderAdapter, type SessionCandidate } from './provider.js';
 
-const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
+const projectsDir = () => path.join(sessionHome(), '.claude', 'projects');
 
 interface Block {
   type?: string;
@@ -71,13 +70,13 @@ export const claudeAdapter: ProviderAdapter = {
   async listCandidates(): Promise<SessionCandidate[]> {
     let projects: string[];
     try {
-      projects = await fs.readdir(PROJECTS_DIR);
+      projects = await fs.readdir(projectsDir());
     } catch {
       return [];
     }
     const found: SessionCandidate[] = [];
     for (const project of projects) {
-      const dir = path.join(PROJECTS_DIR, project);
+      const dir = path.join(projectsDir(), project);
       const files = await fs.readdir(dir).catch(() => [] as string[]);
       for (const file of files) {
         if (!file.endsWith('.jsonl')) continue;

@@ -167,6 +167,18 @@ export interface FileRecord {
     extractor: string;
     group: FileGroup;
 }
+export interface StepItem {
+    title: string;
+    status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string;
+}
+/** Latest checklist/todo snapshot recorded by the agent (e.g. `update_steps` or `todo/write`). */
+export interface StepSnapshot {
+    items: StepItem[];
+    source: 'update_steps' | 'todo/write';
+    turn?: number;
+    eventIndex?: number;
+    timestamp?: string;
+}
 /** Structured facts a provider records natively — never inferred by us. */
 export interface ProviderStats {
     tokens?: TokenUsage;
@@ -185,6 +197,8 @@ export interface ProviderStats {
     turnBoundaries: TurnBoundary[];
     /** Command ledger, when the provider records commands itself. */
     commands: CommandRecord[];
+    /** Latest step/todo checklist snapshot recorded in the session, when present. */
+    steps?: StepSnapshot;
     /** Counts of anything else worth surfacing: images viewed, compactions… */
     extras: Record<string, number>;
 }
@@ -296,6 +310,8 @@ export interface SessionOverview {
     /** The file ledger itself — the same rows `1session files` prints. */
     writes: FileRecord[];
     pitfalls: string[];
+    /** Latest checklist/todo snapshot (`update_steps` / `todo/write`), when present. */
+    steps?: StepSnapshot;
     lastWord: string;
     markdown: string;
 }

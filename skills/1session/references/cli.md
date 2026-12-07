@@ -160,14 +160,18 @@ in a project and more than one agent was involved.
 
 ## One session
 
-`<session-id>` accepts a full id, a prefix of 6+ characters, or a raw file path.
+`<session-id>` accepts a full id, `session-<uuid>` / `dsh:session-<uuid>`, a prefix of 6+ characters, or a raw file path.
+
+Set `SESSION_READER_HOME` to explicitly point at a home directory holding provider session stores and indexes. When running inside an isolated ACP profile whose `$HOME` holds no populated provider stores, `1session` automatically falls back to `os.userInfo().homedir` (printing a notice to stderr; set `SESSION_READER_NO_HOME_FALLBACK=1` to disable).
 
 ### `overview <id>`
 
 Layer 1. Goal (the first user request), instruction trail (every subsequent user
-turn with timestamps), end state, statistics table, token accounting, and the
-resources the session mentioned. Sections that would require interpretation are
-left explicitly blank rather than guessed.
+turn with timestamps), end state (including the latest `update_steps` / `todo/write`
+checklist snapshot when recorded, plus DSH ACP `acpTool` calls/files/commands),
+statistics table, token accounting, and the resources the session mentioned.
+Sections that would require interpretation are left explicitly blank rather than
+guessed.
 
 ### `turns <id>`
 

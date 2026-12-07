@@ -1554,3 +1554,74 @@ test('转义后的文本仍然能被 SQL LIKE 搜到', async () => {
   const hit = db.prepare("SELECT s FROM t WHERE s LIKE '%code 42%'").get();
   assert.ok(hit, 'NUL 之后的内容也要能搜到');
 });
+
+test('resolveSessionHome honors SESSION_READER_HOME, safely falls back from drifted ACP profile, and keeps temp sandboxes isolated', async () => {
+  const { resolveSessionHome } = await import('../src/util/paths.js');
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), '1session-home-'));
+  try {
+    const realHome = path.join(root, 'real-user');
+    const profileHome = path.join(realHome, '.1agents', 'acp-profiles', 'agy2');
+    const overrideHome = path.join(root, 'custom-home');
+    // Populate realHome with a real DSH session tree, and profileHome with only an empty Grok sqlite file.
+    await fsp.mkdir(path.join(realHome, '.dsh', 'sessions', 'proj-a'), { recursive: true });
+    await fsp.mkdir(path.join(profileHome, '.grok', 'sessions'), { recursive: true });
+    await fsp.writeFile(path.join(profileHome, '.grok', 'sessions', 'session_search.sqlite'), '');
+    await fsp.mkdir(path.join(profileHome, '.1agents', 'session-reader'), { recursive: true });
+
+    // Explicit override always wins.
+    const explicit = resolveSessionHome({ override: overrideHome, envHome: profileHome, passwdHome: realHome, allowTmpFallback: true });
+    assert.equal(explicit.home, path.resolve(overrideHome));
+    assert.equal(explicit.source, 'env');
+
+    // Drifted profile home without populated provider stores falls back to real user home.
+    const fallback = resolveSessionHome({ envHome: profileHome, passwdHome: realHome, allowFallback: true, allowTmpFallback: true });
+    assert.equal(fallback.home, realHome);
+    assert.equal(fallback.source, 'passwd-fallback');
+
+    // Disabling fallback keeps envHome even when realHome has stores.
+    const disabled = resolveSessionHome({ envHome: profileHome, passwdHome: realHome, allowFallback: false, allowTmpFallback: true });
+    assert.equal(disabled.home, profileHome);
+    assert.equal(disabled.source, 'homedir');
+
+    // Without allowTmpFallback, temp sandboxes must never silently fall back to the host user's real home.
+    const isolatedTmp = resolveSessionHome({ envHome: profileHome, passwdHome: realHome, allowFallback: true });
+    assert.equal(isolatedTmp.home, profileHome);
+    assert.equal(isolatedTmp.source, 'homedir');
+
+    // Once envHome itself has a populated provider directory, it wins directly.
+    await fsp.mkdir(path.join(profileHome, '.dsh', 'sessions', 'local-proj'), { recursive: true });
+    const direct = resolveSessionHome({ envHome: profileHome, passwdHome: realHome, allowFallback: true, allowTmpFallback: true });
+    assert.equal(direct.home, profileHome);
+    assert.equal(direct.source, 'homedir');
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('skill install covers isolated ACP profiles when includeAcpProfiles is enabled', async () => {
+  const { discoverAcpProfileHomes, installSkill, skillStatus, uninstallSkill } = await import('../src/skill.js');
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), '1session-acp-skill-'));
+  try {
+    const profileDir = path.join(home, '.1agents', 'acp-profiles', 'agy2');
+    await fsp.mkdir(path.join(home, '.dsh'), { recursive: true });
+    await fsp.mkdir(path.join(profileDir, '.dsh'), { recursive: true });
+    await fsp.mkdir(path.join(profileDir, '.codex'), { recursive: true });
+
+    assert.deepEqual(discoverAcpProfileHomes(home), [{ name: 'agy2', home: profileDir }]);
+
+    const installed = await installSkill({ home, includeAcpProfiles: true });
+    const linked = installed.filter((row) => row.action === 'linked');
+    assert.deepEqual(
+      linked.map((row) => `${row.profile ?? 'home'}:${row.agent}`).sort(),
+      ['agy2:codex', 'agy2:dsh', 'home:dsh'],
+    );
+
+    const status = skillStatus({ home, includeAcpProfiles: true });
+    assert.ok(status.some((row) => row.profile === 'agy2' && row.agent === 'dsh' && row.state.kind === 'linked' && row.state.current));
+
+    const removed = await uninstallSkill({ home, includeAcpProfiles: true });
+    assert.equal(removed.filter((row) => row.action === 'removed').length, 3);
+  } finally {
+    await fsp.rm(home, { recursive: true, force: true });
+  }
+});

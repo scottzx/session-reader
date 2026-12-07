@@ -9,7 +9,7 @@ export { analyzableCommand, fileWrites, rawCommand, stripHeredocs, resolveWriteP
 export { echoFolder, isCallerSession, mandatoryLiteral, planQuery, searchSessions, } from './search.js';
 export { aggregateWorkspaceSessions } from './aggregator.js';
 export { listProjects, listProjectWeeks, } from './projects.js';
-export { canonicalizePath, isInside, slugifyWorkspace } from './util/paths.js';
+export { canonicalizePath, isInside, resolveSessionHome, sessionHome, slugifyWorkspace, } from './util/paths.js';
 export { defaultDbPath, openStore, resetStoreCache } from './store/db.js';
 export { indexSession, refreshSession, } from './store/indexer.js';
 export { searchRows } from './store/rows.js';
@@ -17,7 +17,7 @@ export { findSessionRow, readSession, sessionRow } from './store/read.js';
 export { captureRuntimeEdge, deriveEdges, edgeEvidence, edgesOf, invocationsOf, } from './store/edges.js';
 export { deriveFacts } from './store/facts.js';
 export { EDGE_VERSION, EXTRACTOR_VERSION, PARSER_VERSION, SCHEMA_VERSION, } from './store/schema.js';
-export { SKILL_NAME, agentTargets, bundledSkillDir, describeState, installSkill, skillStatus, uninstallSkill, } from './skill.js';
+export { SKILL_NAME, agentTargets, bundledSkillDir, describeState, discoverAcpProfileHomes, installSkill, skillStatus, uninstallSkill, } from './skill.js';
 export { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, SESSION_METHODS, } from './serve/node.js';
 export { createServer, serve } from './serve/http.js';
 export { convertSessionToDshEvents } from './dsh/adapter.js';

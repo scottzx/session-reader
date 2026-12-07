@@ -7,12 +7,20 @@ export interface AgentTarget {
     skillsDir: string;
     /** Existence of this directory is what tells us the agent is installed. */
     homeDir: string;
+    /** Present when this target belongs to an isolated ACP profile under `~/.1agents/acp-profiles/<profile>`. */
+    profile?: string;
 }
 /**
  * Every one of them loads `<dir>/<name>/SKILL.md` with the same YAML
  * frontmatter, so one bundled skill can serve all of them unchanged.
  */
-export declare function agentTargets(home?: string): AgentTarget[];
+export declare function agentTargets(home?: string, profile?: string): AgentTarget[];
+export interface AcpProfileHome {
+    name: string;
+    home: string;
+}
+/** Discovers isolated ACP profile homes under `<baseHome>/.1agents/acp-profiles/*`. */
+export declare function discoverAcpProfileHomes(baseHome?: string): AcpProfileHome[];
 /**
  * Walks up from this module to the package root holding the bundled skill, so
  * the same lookup works from `src/` under tsx and from `dist/src/` once built.
@@ -37,17 +45,23 @@ export interface AgentStatus extends AgentTarget {
     entryPath: string;
     state: EntryState;
 }
-export declare function skillStatus(home?: string): AgentStatus[];
+export interface SkillStatusOptions {
+    home?: string;
+    includeAcpProfiles?: boolean;
+}
+export declare function skillStatus(homeOrOptions?: string | SkillStatusOptions): AgentStatus[];
 export interface InstallOptions {
     agents?: SkillAgent[];
     mode?: InstallMode;
     force?: boolean;
     dryRun?: boolean;
     home?: string;
+    includeAcpProfiles?: boolean;
 }
 export type InstallAction = 'linked' | 'copied' | 'unchanged' | 'skipped' | 'blocked';
 export interface InstallResult {
     agent: SkillAgent;
+    profile?: string;
     entryPath: string;
     action: InstallAction;
     note: string;
@@ -61,6 +75,7 @@ export declare function installSkill(options?: InstallOptions): Promise<InstallR
 export type UninstallAction = 'removed' | 'absent' | 'blocked';
 export interface UninstallResult {
     agent: SkillAgent;
+    profile?: string;
     entryPath: string;
     action: UninstallAction;
     note: string;

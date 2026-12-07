@@ -1,7 +1,7 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { sessionHome } from '../util/paths.js';
 import { importSqlite } from '../util/sqlite.js';
 import { DDL, SCHEMA_VERSION } from './schema.js';
 
@@ -9,7 +9,7 @@ import { DDL, SCHEMA_VERSION } from './schema.js';
 export function defaultDbPath(): string {
   const override = process.env.SESSION_READER_DB;
   if (override) return override;
-  return path.join(os.homedir(), '.1agents', 'session-reader', `index-v${SCHEMA_VERSION}.db`);
+  return path.join(sessionHome(), '.1agents', 'session-reader', `index-v${SCHEMA_VERSION}.db`);
 }
 
 let cached: DatabaseSync | undefined;

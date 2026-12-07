@@ -1,10 +1,9 @@
 import { auxiliaryFingerprint } from '../util/fingerprint.js';
 import { sourceEvents, existingTitles } from './source.js';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { readJsonl } from '../util/jsonl.js';
-import { canonicalizePath } from '../util/paths.js';
+import { canonicalizePath, sessionHome } from '../util/paths.js';
 import { clip, looksLikeInstructions, oneLine, stripPromptEnvelope } from '../util/text.js';
 import { toolArgsOf, type ProviderAdapter, type SessionCandidate } from './provider.js';
 import {
@@ -24,7 +23,7 @@ import {
  * `chat_history.jsonl`, which carries no timestamps at all — those live in the
  * side files next to it, so this parser reads the directory, not one file.
  */
-const SESSIONS_DIR = path.join(os.homedir(), '.grok', 'sessions');
+const sessionsDir = () => path.join(sessionHome(), '.grok', 'sessions');
 const TRANSCRIPT = 'chat_history.jsonl';
 const SESSION_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -338,9 +337,10 @@ function receiptOf(text: string, logDir: string): BackgroundTask | undefined {
 
 /** `sessions/<percent-encoded cwd>/<uuid>/`, one entry per session. */
 async function sessionDirs(): Promise<{ id: string; dir: string }[]> {
+  const root = sessionsDir();
   let projects: string[];
   try {
-    projects = await fs.readdir(SESSIONS_DIR);
+    projects = await fs.readdir(root);
   } catch {
     return [];
   }
@@ -349,9 +349,9 @@ async function sessionDirs(): Promise<{ id: string; dir: string }[]> {
     // Everything Grok files here starts with the encoded leading `/`; the
     // loose `session_search.sqlite` and the dotfiles beside it do not.
     if (!project.startsWith('%2F')) continue;
-    for (const entry of await fs.readdir(path.join(SESSIONS_DIR, project)).catch(() => [] as string[])) {
+    for (const entry of await fs.readdir(path.join(root, project)).catch(() => [] as string[])) {
       if (!SESSION_ID.test(entry)) continue;
-      found.push({ id: entry, dir: path.join(SESSIONS_DIR, project, entry) });
+      found.push({ id: entry, dir: path.join(root, project, entry) });
     }
   }
   return found;

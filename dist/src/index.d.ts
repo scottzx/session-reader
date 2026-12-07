@@ -1,4 +1,4 @@
-export type { AgentProvider, BackgroundTask, DigestFocus, FileChange, FileTouch, GitCommit, ProviderStats, SessionOverview, SessionStats, TokenUsage, AsyncJob, CommandRecord, FactSource, FileGroup, FileRecord, Provenance, JobStatus, TurnDetail, TurnStatus, TurnSummary, UserTurnKind, UserTurnNote, NormalizedSession, SessionArtifact, SessionDigest, SessionRef, TurnEvent, TurnKind, TurningPoint, UnifiedTimelineEntry, WorkspaceDigest, } from './types.js';
+export type { AgentProvider, BackgroundTask, DigestFocus, FileChange, FileTouch, GitCommit, ProviderStats, SessionOverview, SessionStats, StepItem, StepSnapshot, TokenUsage, AsyncJob, CommandRecord, FactSource, FileGroup, FileRecord, Provenance, JobStatus, TurnDetail, TurnStatus, TurnSummary, UserTurnKind, UserTurnNote, NormalizedSession, SessionArtifact, SessionDigest, SessionRef, TurnEvent, TurnKind, TurningPoint, UnifiedTimelineEntry, WorkspaceDigest, } from './types.js';
 export { adapters, findResolvedByWorkspace, loadSession, type LoadOptions, findSessionsByWorkspace, listRecentSessions, listResolvedSessions, matchesArchive, parseSession, parseSince, resolveSession, type ListOptions, type ResolvedSession, } from './resolver.js';
 export { distillSession, editedFiles, shellCommand } from './distiller.js';
 export { buildSessionTrajectory, redactTrajectoryText, type BuildTrajectoryOptions, type SessionTrajectory, type SessionTrajectoryTurn, } from './trajectory.js';
@@ -11,7 +11,7 @@ export { echoFolder, isCallerSession, mandatoryLiteral, planQuery, searchSession
 export { aggregateWorkspaceSessions, type AggregateOptions } from './aggregator.js';
 export { listProjects, listProjectWeeks, type ProjectSummary, type ProjectOptions, type ProjectPage, type ProjectMapping, type ProjectWeekActivity, type ProjectWeek, type ProjectWeekOptions, type ProjectWeekPage, } from './projects.js';
 export type { ProviderAdapter, SessionCandidate } from './parsers/provider.js';
-export { canonicalizePath, isInside, slugifyWorkspace } from './util/paths.js';
+export { canonicalizePath, isInside, resolveSessionHome, sessionHome, slugifyWorkspace, type SessionHomeOptions, type SessionHomeResolution, } from './util/paths.js';
 export { defaultDbPath, openStore, resetStoreCache } from './store/db.js';
 export { indexSession, refreshSession, type IndexAction, type IndexOptions, type IndexResult, type RefreshResult, } from './store/indexer.js';
 export { searchRows, type RowQuery, type TextRow } from './store/rows.js';
@@ -19,7 +19,7 @@ export { findSessionRow, readSession, sessionRow, type SessionRow } from './stor
 export { captureRuntimeEdge, deriveEdges, edgeEvidence, edgesOf, invocationsOf, type EdgeRelation, type EdgeView, } from './store/edges.js';
 export { deriveFacts } from './store/facts.js';
 export { EDGE_VERSION, EXTRACTOR_VERSION, PARSER_VERSION, SCHEMA_VERSION, } from './store/schema.js';
-export { SKILL_NAME, agentTargets, bundledSkillDir, describeState, installSkill, skillStatus, uninstallSkill, type AgentStatus, type AgentTarget, type EntryState, type InstallMode, type InstallOptions, type InstallResult, type SkillAgent, type UninstallResult, } from './skill.js';
+export { SKILL_NAME, agentTargets, bundledSkillDir, describeState, discoverAcpProfileHomes, installSkill, skillStatus, uninstallSkill, type AcpProfileHome, type AgentStatus, type AgentTarget, type EntryState, type InstallMode, type InstallOptions, type InstallResult, type SkillAgent, type SkillStatusOptions, type UninstallResult, } from './skill.js';
 export { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, SESSION_METHODS, type AccessDescriptor, type NetworkService, type NodeManifest, } from './serve/node.js';
 export { createServer, serve, type ServeOptions } from './serve/http.js';
 export { convertSessionToDshEvents, type DshSessionEvent, type ConvertOptions } from './dsh/adapter.js';

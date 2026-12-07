@@ -3,41 +3,64 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveSessionHome } from './util/paths.js';
 /** The bundled skill's directory name, used as the entry name in every agent. */
 export const SKILL_NAME = '1session';
 /**
  * Every one of them loads `<dir>/<name>/SKILL.md` with the same YAML
  * frontmatter, so one bundled skill can serve all of them unchanged.
  */
-export function agentTargets(home = os.homedir()) {
+export function agentTargets(home = os.homedir(), profile) {
+    const tag = profile ? { profile } : {};
     return [
         {
             agent: 'claude',
             homeDir: path.join(home, '.claude'),
             skillsDir: path.join(home, '.claude', 'skills'),
+            ...tag,
         },
         {
             agent: 'codex',
             homeDir: path.join(home, '.codex'),
             skillsDir: path.join(home, '.codex', 'skills'),
+            ...tag,
         },
         {
             agent: 'antigravity',
             // Not ~/.gemini/skills — that belongs to gemini-cli, not Antigravity.
             homeDir: path.join(home, '.gemini', 'antigravity'),
             skillsDir: path.join(home, '.gemini', 'antigravity', 'skills'),
+            ...tag,
         },
         {
             agent: 'grok',
             homeDir: path.join(home, '.grok'),
             skillsDir: path.join(home, '.grok', 'skills'),
+            ...tag,
         },
         {
             agent: 'dsh',
             homeDir: path.join(home, '.dsh'),
             skillsDir: path.join(home, '.dsh', 'skills'),
+            ...tag,
         },
     ];
+}
+/** Discovers isolated ACP profile homes under `<baseHome>/.1agents/acp-profiles/*`. */
+export function discoverAcpProfileHomes(baseHome) {
+    const rootHome = baseHome ?? resolveSessionHome().home;
+    const profilesDir = path.join(rootHome, '.1agents', 'acp-profiles');
+    let entries;
+    try {
+        entries = fs.readdirSync(profilesDir, { withFileTypes: true });
+    }
+    catch {
+        return [];
+    }
+    return entries
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+        .map((entry) => ({ name: entry.name, home: path.join(profilesDir, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
 }
 /**
  * Walks up from this module to the package root holding the bundled skill, so
@@ -84,9 +107,21 @@ function inspect(entryPath, source) {
     }
     return { kind: 'foreign' };
 }
-export function skillStatus(home) {
+export function skillStatus(homeOrOptions) {
+    const opts = typeof homeOrOptions === 'string' ? { home: homeOrOptions } : (homeOrOptions ?? {});
     const source = bundledSkillDir();
-    return agentTargets(home).map((target) => {
+    const baseHome = opts.home ?? os.homedir();
+    const targets = [...agentTargets(baseHome)];
+    if (opts.includeAcpProfiles) {
+        const seenHomes = new Set([path.resolve(baseHome)]);
+        for (const profile of discoverAcpProfileHomes(opts.home)) {
+            if (seenHomes.has(path.resolve(profile.home)))
+                continue;
+            seenHomes.add(path.resolve(profile.home));
+            targets.push(...agentTargets(profile.home, profile.name));
+        }
+    }
+    return targets.map((target) => {
         const entryPath = path.join(target.skillsDir, SKILL_NAME);
         return {
             ...target,
@@ -106,35 +141,38 @@ export async function installSkill(options = {}) {
     const source = bundledSkillDir();
     const wanted = options.agents?.length ? new Set(options.agents) : undefined;
     const results = [];
-    for (const status of skillStatus(options.home)) {
+    for (const status of skillStatus({ home: options.home, includeAcpProfiles: options.includeAcpProfiles })) {
         if (wanted && !wanted.has(status.agent))
             continue;
-        const { agent, entryPath, skillsDir, state } = status;
+        const { agent, profile, entryPath, skillsDir, state } = status;
+        const tag = profile ? { profile } : {};
         // An explicitly named agent is installed into even if we cannot see it, so
-        // a fresh install of that agent picks the skill up later.
-        if (!status.installed && !wanted) {
-            results.push({ agent, entryPath, action: 'skipped', note: `未安装（${status.homeDir} 不存在）` });
+        // a fresh install of that agent picks the skill up later — except inside
+        // discovered ACP profiles, where we only touch agents actually present.
+        if (!status.installed && (!wanted || profile)) {
+            results.push({ agent, ...tag, entryPath, action: 'skipped', note: `未安装（${status.homeDir} 不存在）` });
             continue;
         }
         if (state.kind === 'linked' && state.current && mode === 'link') {
-            results.push({ agent, entryPath, action: 'unchanged', note: '已链接到当前包' });
+            results.push({ agent, ...tag, entryPath, action: 'unchanged', note: '已链接到当前包' });
             continue;
         }
         if (state.kind === 'copied' && state.current && mode === 'copy') {
-            results.push({ agent, entryPath, action: 'unchanged', note: '已是当前版本' });
+            results.push({ agent, ...tag, entryPath, action: 'unchanged', note: '已是当前版本' });
             continue;
         }
         if (state.kind === 'foreign' && !force) {
-            results.push({ agent, entryPath, action: 'blocked', note: '同名条目不是 skill 目录，--force 覆盖' });
+            results.push({ agent, ...tag, entryPath, action: 'blocked', note: '同名条目不是 skill 目录，--force 覆盖' });
             continue;
         }
         if (state.kind === 'copied' && !state.current && mode === 'link' && !force) {
-            results.push({ agent, entryPath, action: 'blocked', note: '已有一份拷贝，--force 换成链接' });
+            results.push({ agent, ...tag, entryPath, action: 'blocked', note: '已有一份拷贝，--force 换成链接' });
             continue;
         }
         if (dryRun) {
             results.push({
                 agent,
+                ...tag,
                 entryPath,
                 action: mode === 'link' ? 'linked' : 'copied',
                 note: `将${mode === 'link' ? '链接' : '复制'}（--dry-run 未执行）`,
@@ -146,11 +184,11 @@ export async function installSkill(options = {}) {
             await fsp.rm(entryPath, { recursive: true, force: true });
         if (mode === 'link') {
             await fsp.symlink(source, entryPath, 'dir');
-            results.push({ agent, entryPath, action: 'linked', note: `→ ${source}` });
+            results.push({ agent, ...tag, entryPath, action: 'linked', note: `→ ${source}` });
         }
         else {
             await fsp.cp(source, entryPath, { recursive: true });
-            results.push({ agent, entryPath, action: 'copied', note: `← ${source}` });
+            results.push({ agent, ...tag, entryPath, action: 'copied', note: `← ${source}` });
         }
     }
     return results;
@@ -160,22 +198,24 @@ export async function uninstallSkill(options = {}) {
     const { force = false, dryRun = false } = options;
     const wanted = options.agents?.length ? new Set(options.agents) : undefined;
     const results = [];
-    for (const status of skillStatus(options.home)) {
+    for (const status of skillStatus({ home: options.home, includeAcpProfiles: options.includeAcpProfiles })) {
         if (wanted && !wanted.has(status.agent))
             continue;
-        const { agent, entryPath, state } = status;
+        const { agent, profile, entryPath, state } = status;
+        const tag = profile ? { profile } : {};
         if (state.kind === 'absent') {
-            results.push({ agent, entryPath, action: 'absent', note: '未安装' });
+            results.push({ agent, ...tag, entryPath, action: 'absent', note: '未安装' });
             continue;
         }
         if (state.kind === 'foreign' && !force) {
-            results.push({ agent, entryPath, action: 'blocked', note: '不像本 skill，--force 才删' });
+            results.push({ agent, ...tag, entryPath, action: 'blocked', note: '不像本 skill，--force 才删' });
             continue;
         }
         if (!dryRun)
             await fsp.rm(entryPath, { recursive: true, force: true });
         results.push({
             agent,
+            ...tag,
             entryPath,
             action: 'removed',
             note: dryRun ? '将删除（--dry-run 未执行）' : state.kind === 'linked' ? '已移除链接' : '已移除目录',

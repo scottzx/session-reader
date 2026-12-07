@@ -11,6 +11,8 @@ import {
   emptyProviderStats,
   type NormalizedSession,
   type SessionRef,
+  type StepItem,
+  type StepSnapshot,
   type TokenUsage,
   type TurnEvent,
 } from '../types.js';
@@ -20,12 +22,52 @@ const SESSION_DIR = /^session-([0-9a-fA-F-]{36})$/;
 const TRANSCRIPT = /^session\.v(\d+)\.jsonl(?:\.zstd)?$/;
 const SUPPORTED_VERSIONS = [2, 4];
 
+interface AcpToolContentItem {
+  type?: string;
+  text?: string;
+  path?: string;
+  oldText?: string;
+  newText?: string;
+  content?: { type?: string; text?: string };
+}
+
+interface AcpToolPayload {
+  toolCallId?: string;
+  title?: string;
+  name?: string;
+  status?: string;
+  kind?: string;
+  isError?: boolean;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  locations?: { path?: string }[];
+  content?: AcpToolContentItem[];
+}
+
+interface AcpToolEnvelope {
+  turn?: number;
+  step?: number;
+  requestId?: string;
+  sequence?: number;
+  tool?: AcpToolPayload;
+}
+
 interface Block {
   type?: string;
   toolCallId?: string;
   text?: string;
   isError?: boolean;
   content?: Block[];
+  acpTool?: AcpToolEnvelope;
+}
+
+interface AttemptStreamItem {
+  type?: string;
+  time?: number;
+  chunk?: {
+    type?: string;
+    block?: Block;
+  };
 }
 
 interface Message {
@@ -54,6 +96,87 @@ interface Line {
 
 /** The harness appends the status of a failed shell command to its output. */
 const EXIT_CODE = /\[(?:exit code:\s*|Command finished with exit code\s+)(\d+)\]\s*$/i;
+/** Antigravity / ACP shell results print a header line with the exit code. */
+const ACP_EXIT_CODE = /(?:^|\n)(?:The\s+)?Command exited with code (\d+)\.?(?:\r?$|\n)/i;
+const RUN_TOOL_TITLE = /^Run\s+([A-Za-z0-9_.:-]+)$/;
+const TERMINAL_ACP_STATUSES = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled']);
+const FILE_PATH_KEYS = ['Path', 'path', 'file_path', 'filePath', 'FilePath', 'target_file', 'TargetFile', 'AbsolutePath'];
+const SHELL_CMD_KEYS = ['CommandLine', 'command', 'cmd', 'input'];
+
+function extractExitCode(text: string): number | undefined {
+  const bracketed = EXIT_CODE.exec(text.trimEnd());
+  if (bracketed) return Number(bracketed[1]);
+  const acp = ACP_EXIT_CODE.exec(text);
+  return acp ? Number(acp[1]) : undefined;
+}
+
+function normalizeStepStatus(raw: unknown): string {
+  const value = typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : 'pending';
+  return value === 'completed' ? 'done' : value;
+}
+
+function extractStepItems(raw: unknown): StepItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: StepItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const title = typeof record.title === 'string' && record.title.trim()
+      ? record.title.trim()
+      : (typeof record.content === 'string' && record.content.trim()
+          ? record.content.trim()
+          : (typeof record.step === 'string' && record.step.trim() ? record.step.trim() : ''));
+    if (!title) continue;
+    items.push({ title, status: normalizeStepStatus(record.status) });
+  }
+  return items;
+}
+
+function acpToolName(tool: AcpToolPayload): string | undefined {
+  if (tool.name === 'Tool' && typeof tool.title === 'string') {
+    const matched = RUN_TOOL_TITLE.exec(tool.title.trim());
+    if (matched) return matched[1];
+  }
+  return tool.name || tool.kind || tool.title;
+}
+
+function acpToolArgs(tool: AcpToolPayload): Record<string, unknown> | undefined {
+  const parsed = parseArguments(tool.rawInput);
+  const args: Record<string, unknown> = parsed ? { ...parsed } : {};
+  const locPath = tool.locations?.find((loc) => typeof loc?.path === 'string' && loc.path.trim())?.path?.trim();
+  if (locPath && !FILE_PATH_KEYS.some((key) => typeof args[key] === 'string' && (args[key] as string).trim())) {
+    args.path = locPath;
+  }
+  const isShell = (tool.name ?? '').toLowerCase() === 'bash' || tool.kind === 'execute';
+  if (isShell && typeof tool.title === 'string' && tool.title.trim() && !SHELL_CMD_KEYS.some((key) => args[key] !== undefined)) {
+    args.command = tool.title.trim();
+  }
+  return Object.keys(args).length ? args : undefined;
+}
+
+function acpToolResultText(tool: AcpToolPayload): string {
+  const parts: string[] = [];
+  for (const item of tool.content ?? []) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.content?.text === 'string' && item.content.text) {
+      parts.push(item.content.text);
+    } else if (typeof item.text === 'string' && item.text) {
+      parts.push(item.text);
+    } else if (item.type === 'diff' && typeof item.path === 'string') {
+      parts.push(`diff: ${item.path}`);
+    }
+  }
+  if (parts.length) return parts.join('\n');
+  if (typeof tool.rawOutput === 'string') return tool.rawOutput;
+  if (tool.rawOutput !== undefined && tool.rawOutput !== null) {
+    try {
+      return JSON.stringify(tool.rawOutput);
+    } catch {
+      return String(tool.rawOutput);
+    }
+  }
+  return '';
+}
 
 function unsupportedVersion(file: string, version: number): Error {
   const message = `unsupported DSH transcript v${version}: ${file}; supported versions: v2, v4`;
@@ -216,20 +339,87 @@ export const dshAdapter: ProviderAdapter = {
     let pendingInboxPrompt: string | undefined;
     let activeTurnInboxPrompt: string | undefined;
     let activeTurnHasUser = false;
+    let latestSteps: StepSnapshot | undefined;
+    const acpCalls = new Map<string, { callIndex: number; resultIndex?: number }>();
 
     // An explicit `timestamp: undefined` is not the same object as one without
     // the key, and the index stores absent columns as absent — so a session read
     // back from it would stop deep-equalling a fresh parse.
-    const push = ({ timestamp, ...turn }: Omit<TurnEvent, 'id' | 'index'>) => {
+    const push = ({ timestamp, ...turn }: Omit<TurnEvent, 'id' | 'index'>): number => {
+      const idx = turns.length;
       turns.push({
         ...sources.event(turn),
         ...(timestamp ? { timestamp } : {}),
-        index: turns.length,
-        id: `${candidate.id}#${turns.length}`,
+        index: idx,
+        id: `${candidate.id}#${idx}`,
       });
+      return idx;
     };
     const count = (key: string) => {
       stats.extras[key] = (stats.extras[key] ?? 0) + 1;
+    };
+    const recordAcpTool = (tool: AcpToolPayload | undefined, ts: string | undefined) => {
+      if (!tool || typeof tool !== 'object') return;
+      const callId = typeof tool.toolCallId === 'string' && tool.toolCallId.trim() ? tool.toolCallId.trim() : undefined;
+      const toolName = acpToolName(tool);
+      const toolArgs = acpToolArgs(tool);
+      let entry = callId ? acpCalls.get(callId) : undefined;
+      if (!entry) {
+        const callIndex = push({
+          kind: 'tool_call',
+          ...(callId ? { callId } : {}),
+          ...(toolName ? { toolName } : {}),
+          ...(toolArgs ? { toolArgs } : {}),
+          timestamp: ts,
+        });
+        entry = { callIndex };
+        if (callId) acpCalls.set(callId, entry);
+      } else {
+        const existing = turns[entry.callIndex]!;
+        if (toolName && (!existing.toolName || existing.toolName === 'Tool')) existing.toolName = toolName;
+        if (toolArgs && (!existing.toolArgs || Object.keys(toolArgs).length > Object.keys(existing.toolArgs).length)) {
+          existing.toolArgs = toolArgs;
+        }
+      }
+
+      if (toolName === 'update_steps' && toolArgs && Array.isArray(toolArgs.steps)) {
+        const items = extractStepItems(toolArgs.steps);
+        if (items.length) {
+          latestSteps = {
+            items,
+            source: 'update_steps',
+            eventIndex: entry.callIndex,
+            ...(ts ? { timestamp: ts } : {}),
+          };
+        }
+      }
+
+      const status = typeof tool.status === 'string' ? tool.status.trim().toLowerCase() : '';
+      const resultText = acpToolResultText(tool);
+      const isTerminal = TERMINAL_ACP_STATUSES.has(status);
+      if (isTerminal || resultText) {
+        const exitCode = extractExitCode(resultText);
+        const isError = tool.isError === true
+          || status === 'failed'
+          || status === 'error'
+          || (exitCode !== undefined && exitCode !== 0);
+        if (entry.resultIndex === undefined) {
+          entry.resultIndex = push({
+            kind: 'tool_result',
+            ...(callId ? { callId } : {}),
+            toolResult: resultText,
+            isError,
+            timestamp: ts,
+            ...(exitCode !== undefined ? { exitCode } : {}),
+          });
+        } else {
+          const existing = turns[entry.resultIndex]!;
+          if (resultText || !existing.toolResult) existing.toolResult = resultText;
+          existing.isError = isError;
+          if (exitCode !== undefined) existing.exitCode = exitCode;
+          if (ts) existing.timestamp = ts;
+        }
+      }
     };
 
     for await (const raw of readLines(candidate.path)) {
@@ -334,11 +524,33 @@ export const dshAdapter: ProviderAdapter = {
           for (const block of message.content ?? []) {
             // `tool-call` blocks restate the `tool/call` records that follow;
             // taking both would double every tool call in the timeline.
-            if (block.type === 'reasoning' && block.text?.trim()) {
+            if (block.acpTool?.tool) {
+              recordAcpTool(block.acpTool.tool, timestamp);
+            } else if (block.type === 'reasoning' && block.text?.trim()) {
               push({ kind: 'thinking', text: block.text, timestamp });
             } else if (block.type === 'text' && block.text?.trim()) {
               push({ kind: 'assistant', text: block.text, timestamp });
             }
+          }
+          break;
+        }
+        case 'assistant/attempt': {
+          const stream = Array.isArray(data.stream) ? data.stream as AttemptStreamItem[] : [];
+          for (const item of stream) {
+            const tool = item?.chunk?.block?.acpTool?.tool;
+            if (tool) recordAcpTool(tool, stamp(item.time) ?? timestamp);
+          }
+          break;
+        }
+        case 'todo/write': {
+          const items = extractStepItems(data.todos);
+          if (items.length) {
+            latestSteps = {
+              items,
+              source: 'todo/write',
+              ...(turns.length ? { eventIndex: turns.length - 1 } : {}),
+              ...(timestamp ? { timestamp } : {}),
+            };
           }
           break;
         }
@@ -356,7 +568,7 @@ export const dshAdapter: ProviderAdapter = {
           const result = (message.content ?? []).find((block) => block.type === 'tool-result');
           // v2 wraps a tool-result block; v4 stores a tool message directly.
           const text = textOf(result ? result.content : message.content);
-          const exit = EXIT_CODE.exec(text.trimEnd());
+          const exitCode = extractExitCode(text);
           const callId = result?.toolCallId ?? message.toolCallId;
           push({
             kind: 'tool_result',
@@ -364,7 +576,7 @@ export const dshAdapter: ProviderAdapter = {
             toolResult: text,
             isError: (result ? result.isError : message.isError) === true,
             timestamp,
-            ...(exit ? { exitCode: Number(exit[1]) } : {}),
+            ...(exitCode !== undefined ? { exitCode } : {}),
           });
           break;
         }
@@ -399,6 +611,7 @@ export const dshAdapter: ProviderAdapter = {
       artifacts: [],
       stats: {
         ...stats,
+        ...(latestSteps ? { steps: latestSteps } : {}),
         ...(tokens.input || tokens.output
           ? {
               tokens: {

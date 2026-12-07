@@ -118,6 +118,8 @@ Other flags:
 | Flag | Why |
 | --- | --- |
 | `--agent claude,codex` | Only these. Named agents get their skills directory created even if the agent is not installed yet, which is how you set a machine up before installing the agent. |
+| `--home <dir>` | Target a specific home directory (for example a single isolated ACP profile) instead of `$HOME`. |
+| `--acp-profiles` | Also discover isolated ACP profiles under `~/.1agents/acp-profiles/*` and install/inspect/uninstall for agents present inside each profile. |
 | `--copy` | Copy instead of symlink. |
 | `--force` | Overwrite a same-named entry that this installer did not create, or convert an existing copy into a link. Without it, both cases are refused rather than clobbered. |
 | `--dry-run` | Print the plan and touch nothing. Worth doing first on someone else's machine. |

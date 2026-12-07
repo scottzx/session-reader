@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isExactSessionMatch } from './identity.js';
 import { adapters, listResolvedSessions, matchesArchive, parseSince, type ListOptions } from './resolver.js';
 import { turnNoAt, turnStarts } from './turns.js';
 import { canonicalizePath, isInside } from './util/paths.js';
@@ -505,7 +506,7 @@ async function searchByIndex(options: SearchOptions, patterns: RegExp[]): Promis
   const sinceMs = parseSince(options.since);
   if (options.sessionId) {
     const row = findSessionRow(db, options.sessionId);
-    const target = (row && row.id.toLowerCase() === options.sessionId.toLowerCase() ? await indexedHandle(row) : undefined) ?? await resolveSession(options.sessionId, options.provider);
+    const target = (row && isExactSessionMatch(row, options.sessionId) ? await indexedHandle(row) : undefined) ?? await resolveSession(options.sessionId, options.provider);
     if (!target) throw new Error(`session not found: ${options.sessionId}`);
     if (!matchesArchive(target.candidate, options.archive)) return [];
     ids.push((await refreshSession(db, target, { edges: false })).id);

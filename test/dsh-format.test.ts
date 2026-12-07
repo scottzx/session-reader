@@ -6,11 +6,15 @@ import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import test, { type TestContext } from 'node:test';
+import { buildOverview } from '../src/overview.js';
 import { dshAdapter } from '../src/parsers/dsh.js';
 import { readCall, readEvents, readOriginalRecords, readTurnDirectory, readTurns } from '../src/reader.js';
+import { loadSession, resolveSession } from '../src/resolver.js';
 import { searchSessions } from '../src/search.js';
 import { openStore, resetStoreCache } from '../src/store/db.js';
 import { indexSession } from '../src/store/indexer.js';
+import { findSessionRow } from '../src/store/read.js';
+import { readSessionTurns, resetTelemetryCache } from '../src/telemetry.js';
 import { summarizeTurns, turnNoAt, turnStarts } from '../src/turns.js';
 import type { SessionCandidate } from '../src/parsers/provider.js';
 
@@ -190,4 +194,261 @@ test('DSH eventless blocked turns surface in turns/turn without corrupting prior
     const hits = await searchSessions('取消归档后恢复执行关键词', { provider: 'dsh', useIndex });
     assert.equal(hits[0]!.groups![0]!.turn, 4, 'search turn number must stay aligned with turns after blocked turns');
   }
+}));
+
+test('DSH ACP transcripts parse acpTool lifecycle, exit codes, Path edits, attempt chunks, and latest steps', (t) => fixture(t, async (dir) => {
+  const acpId = '44444444-1111-4222-8333-444444444444';
+  const home = path.resolve(dir, '../../../..');
+  const workspace = path.join(home, 'repo');
+  const editedFile = path.join(workspace, 'src', 'cache.ts');
+  const acpDir = path.join(home, '.dsh', 'sessions', 'proj', `session-${acpId}`);
+  await fs.mkdir(acpDir, { recursive: true });
+  await fs.writeFile(path.join(acpDir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from([
+    JSON.stringify({ type: 'session', version: 4, id: `session-${acpId}`, cwd: workspace, createdAt: 1_796_637_000_000 }),
+    JSON.stringify({ type: 'session/title', seq: 1, time: 1_796_637_000_500, data: { title: 'ACP Handoff Test' } }),
+    JSON.stringify({ type: 'turn/start', seq: 2, time: 1_796_637_001_000, data: { turn: 1 } }),
+    JSON.stringify({ type: 'user/message', seq: 3, time: 1_796_637_001_010, data: { id: 'u1', content: [{ type: 'text', text: 'Implement cache and open PR #130' }], source: { kind: 'user' } } }),
+    JSON.stringify({ type: 'todo/write', seq: 4, time: 1_796_637_002_000, data: { todos: [{ content: 'Implement cache', status: 'in_progress' }, { content: 'Open PR #130', status: 'pending' }] } }),
+    JSON.stringify({
+      type: 'assistant/message',
+      seq: 5,
+      time: 1_796_637_005_000,
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          id: 'a1',
+          role: 'assistant',
+          source: { model: 'antigravity' },
+          content: [
+            {
+              type: 'text',
+              text: '',
+              acpTool: {
+                turn: 1,
+                step: 1,
+                sequence: 1,
+                tool: {
+                  toolCallId: 'call_bash_ok',
+                  title: 'git status',
+                  name: 'Bash',
+                  status: 'in_progress',
+                  kind: 'execute',
+                  rawInput: { CommandLine: 'git status', WaitMsBeforeAsync: 5000 },
+                },
+              },
+            },
+            {
+              type: 'text',
+              text: '',
+              acpTool: {
+                turn: 1,
+                step: 1,
+                sequence: 2,
+                tool: {
+                  toolCallId: 'call_bash_ok',
+                  title: 'git status',
+                  name: 'Bash',
+                  status: 'completed',
+                  kind: 'execute',
+                  rawInput: { CommandLine: 'git status', WaitMsBeforeAsync: 5000 },
+                  content: [{ type: 'content', content: { type: 'text', text: 'Command exited with code 0.\n\nCommand output:\non branch main' } }],
+                },
+              },
+            },
+            {
+              type: 'text',
+              text: '',
+              acpTool: {
+                turn: 1,
+                step: 1,
+                sequence: 3,
+                tool: {
+                  toolCallId: 'call_bash_fail',
+                  title: 'npm test',
+                  name: 'Bash',
+                  status: 'failed',
+                  kind: 'execute',
+                  rawInput: { CommandLine: 'npm test' },
+                  content: [{ type: 'content', content: { type: 'text', text: 'Command exited with code 1.\n\nfailing test' } }],
+                },
+              },
+            },
+            {
+              type: 'text',
+              text: '',
+              acpTool: {
+                turn: 1,
+                step: 1,
+                sequence: 4,
+                tool: {
+                  toolCallId: 'call_edit_1',
+                  title: 'File src/cache.ts',
+                  name: 'Edit',
+                  status: 'completed',
+                  kind: 'edit',
+                  rawInput: { Path: editedFile, Target: 'a', Replacement: 'b' },
+                  locations: [{ path: editedFile }],
+                  content: [{ type: 'content', content: { type: 'text', text: 'edited' } }],
+                },
+              },
+            },
+            {
+              type: 'text',
+              text: '',
+              acpTool: {
+                turn: 1,
+                step: 1,
+                sequence: 5,
+                tool: {
+                  toolCallId: 'call_mcp_1',
+                  title: 'Run mcp_dreammate-node_dreammate_invoke',
+                  name: 'Tool',
+                  status: 'completed',
+                  kind: 'other',
+                  rawInput: { service_id: 'mcp-a2a-approval', method: 'a2a_task_list' },
+                  content: [{ type: 'content', content: { type: 'text', text: '{"ok":true}' } }],
+                },
+              },
+            },
+            {
+              type: 'text',
+              text: '',
+              acpTool: {
+                turn: 1,
+                step: 1,
+                sequence: 6,
+                tool: {
+                  toolCallId: 'call_steps_1',
+                  title: 'Run update_steps',
+                  name: 'Tool',
+                  status: 'completed',
+                  kind: 'other',
+                  rawInput: {
+                    steps: [
+                      { title: 'Implement cache', status: 'done' },
+                      { title: 'Open PR #130', status: 'in_progress' },
+                      { title: 'Polish H5 mobile UX', status: 'pending' },
+                    ],
+                  },
+                },
+              },
+            },
+            { type: 'text', text: 'Cache implemented; opening PR #130 next.' },
+          ],
+        },
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 6, time: 1_796_637_006_000, data: { turn: 1, reason: { kind: 'completed' } } }),
+    JSON.stringify({ type: 'turn/start', seq: 7, time: 1_796_637_010_000, data: { turn: 2 } }),
+    JSON.stringify({ type: 'user/message', seq: 8, time: 1_796_637_010_010, data: { id: 'u2', content: [{ type: 'text', text: 'Continue with H5 worktree' }], source: { kind: 'user' } } }),
+    JSON.stringify({
+      type: 'assistant/attempt',
+      seq: 9,
+      time: 1_796_637_020_000,
+      data: {
+        turn: 2,
+        step: 1,
+        stream: [
+          {
+            type: 'chunk',
+            time: 1_796_637_012_000,
+            chunk: {
+              type: 'block-end',
+              block: {
+                type: 'text',
+                text: '',
+                acpTool: {
+                  turn: 2,
+                  step: 1,
+                  sequence: 1,
+                  tool: {
+                    toolCallId: 'call_open_attempt',
+                    title: 'git worktree add',
+                    name: 'Bash',
+                    status: 'in_progress',
+                    kind: 'execute',
+                    rawInput: { CommandLine: 'git worktree add .1agents/worktrees/h5 origin/main' },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 10, time: 1_796_637_021_000, data: { turn: 2, reason: { kind: 'error', message: 'quota reached' } } }),
+  ].join('\n') + '\n')));
+
+  for (const useIndex of [false, true]) {
+    const session = await loadSession(`session-${acpId}`, { useIndex });
+    const overview = buildOverview(session);
+    assert.equal(overview.stats.events.tool_call, 6, `deduplicated tool_call count (useIndex=${useIndex})`);
+    assert.equal(overview.stats.events.tool_result, 5, 'only completed/failed calls emit tool_result; open attempt stays open');
+    assert.equal(overview.stats.commands, 3, 'two Bash calls in turn 1 plus one in turn 2 attempt');
+    assert.equal(overview.stats.errors, 1, 'exit code 1 counted as error');
+    assert.equal(overview.stats.filesChanged, 1, 'ACP Edit with capitalized Path counted as observed file write');
+    assert.equal(overview.stats.filesByProvenance.observed, 1);
+    assert.ok(session.turns.some((event) => event.kind === 'tool_call' && event.toolName === 'mcp_dreammate-node_dreammate_invoke'));
+    assert.ok(session.turns.some((event) => event.kind === 'tool_call' && event.toolName === 'update_steps'));
+    assert.equal(overview.steps?.source, 'update_steps');
+    assert.equal(overview.steps?.turn, 1);
+    assert.deepEqual(overview.steps?.items, [
+      { title: 'Implement cache', status: 'done' },
+      { title: 'Open PR #130', status: 'in_progress' },
+      { title: 'Polish H5 mobile UX', status: 'pending' },
+    ]);
+    assert.match(overview.markdown, /末轮进度清单（update_steps · T1 · 1\/3 完成）/);
+    assert.match(overview.markdown, /\[in_progress\] Open PR #130/);
+
+    const turns = summarizeTurns(session);
+    assert.equal(turns[0]!.commands, 2);
+    assert.equal(turns[0]!.errors, 1);
+    assert.equal(turns[0]!.files.length, 1);
+    assert.equal(turns[1]!.commands, 1);
+    assert.equal(turns[1]!.status, 'unfinished');
+  }
+
+  resetTelemetryCache();
+  const telemetry = await readSessionTurns(`session-${acpId}`, { metadataOnly: true });
+  assert.equal(telemetry.available, true);
+  assert.equal(telemetry.turns[0]!.toolCalls, 5);
+  assert.equal(telemetry.turns[1]!.toolCalls, 1);
+  assert.ok(!JSON.stringify(telemetry).includes('Open PR #130'));
+}));
+
+test('session- prefix resolves across resolver, index findSessionRow, reader, search, and enforces ambiguity checks', (t) => fixture(t, async (dir) => {
+  const home = path.resolve(dir, '../../../..');
+  const idA = 'abcd1234-1111-4222-8333-444444444444';
+  const idB = 'abcd1234-9999-4222-8333-444444444444';
+  for (const [sid, sessionTitle] of [[idA, 'Session Alpha'], [idB, 'Session Beta']] as const) {
+    const sDir = path.join(home, '.dsh', 'sessions', 'proj', `session-${sid}`);
+    await fs.mkdir(sDir, { recursive: true });
+    await fs.writeFile(path.join(sDir, 'session.v4.jsonl'), [
+      JSON.stringify({ type: 'session', version: 4, id: `session-${sid}`, cwd: home }),
+      JSON.stringify({ type: 'session/title', seq: 1, time: 1_796_637_000_500, data: { title: sessionTitle } }),
+      JSON.stringify({ type: 'user/message', seq: 2, time: 1_796_637_001_000, data: { id: 'u1', content: [{ type: 'text', text: `Needle for ${sessionTitle}` }], source: { kind: 'user' } } }),
+    ].join('\n') + '\n');
+  }
+
+  for (const form of [`session-${idA}`, `dsh:session-${idA}`, 'session-abcd1234-1111']) {
+    const resolved = await resolveSession(form);
+    assert.equal(resolved?.ref.id, idA, `resolveSession(${form})`);
+    const loaded = await loadSession(form, { useIndex: true });
+    assert.equal(loaded.ref.id, idA, `loadSession(${form})`);
+    const turnDir = await readTurnDirectory(form, { useIndex: true });
+    assert.equal(turnDir.session.id, idA, `readTurnDirectory(${form})`);
+    const hits = await searchSessions('Session Alpha', { sessionId: form, useIndex: true });
+    assert.equal(hits.length, 1, `searchSessions(${form})`);
+    assert.equal(hits[0]!.session.id, idA);
+  }
+
+  await loadSession(`session-${idB}`, { useIndex: true });
+  const db = await openStore();
+  assert.equal(findSessionRow(db, `session-${idA}`)?.id, `dsh:${idA}`);
+  assert.equal(findSessionRow(db, `dsh:session-${idA}`)?.id, `dsh:${idA}`);
+  assert.equal(findSessionRow(db, 'session-abcd1234-1111')?.id, `dsh:${idA}`);
+
+  await assert.rejects(() => resolveSession('session-abcd1234'), /ambiguous session ID/);
+  assert.throws(() => findSessionRow(db, 'session-abcd1234'), /ambiguous session ID/);
 }));

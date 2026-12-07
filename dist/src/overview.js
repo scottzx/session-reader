@@ -209,6 +209,21 @@ function render(overview, session, summaries) {
         ...(final.unfinishedTurns.length
             ? [`- 未正常收尾的轮次：${final.unfinishedTurns.map((turn) => `T${turn.no}(${turn.status})`).join('、')}`]
             : []),
+        ...(overview.steps?.items.length
+            ? (() => {
+                const steps = overview.steps;
+                const done = steps.items.filter((item) => item.status === 'done').length;
+                const meta = [
+                    steps.source,
+                    ...(steps.turn ? [`T${steps.turn}`] : []),
+                    `${done}/${steps.items.length} 完成`,
+                ].join(' · ');
+                return [
+                    `- 末轮进度清单（${meta}）：`,
+                    ...steps.items.map((item) => `  - [${item.status}] ${oneLine(item.title, 140)}`),
+                ];
+            })()
+            : []),
         '',
         '> 当前主线 / 阻塞 / 下一步属语义层，本阶段不生成。',
         '> 每条事实后的 `E<事件号> · T<轮次>` 可直接下钻：`1session turn <id> <T> --event <E>`。',
@@ -308,6 +323,18 @@ export function buildOverview(session) {
     }));
     const lastAssistant = [...session.turns].reverse().find((turn) => turn.kind === 'assistant' && turn.text?.trim());
     const summaries = summarizeTurns(session);
+    const rawSteps = session.stats.steps;
+    let steps;
+    if (rawSteps?.items.length) {
+        const turn = rawSteps.turn
+            ?? (rawSteps.eventIndex !== undefined
+                ? summaries.find((item) => rawSteps.eventIndex >= item.events[0] && rawSteps.eventIndex <= item.events[1])?.no
+                : summaries.at(-1)?.no);
+        steps = {
+            ...rawSteps,
+            ...(turn !== undefined ? { turn } : {}),
+        };
+    }
     const overview = {
         session: session.ref,
         stats: buildStats(session, files, summaries.length),
@@ -318,6 +345,7 @@ export function buildOverview(session) {
         anchors: collectAnchors(session, summaries),
         writes: files,
         pitfalls: collectPitfalls(session.turns),
+        ...(steps ? { steps } : {}),
         lastWord: clip(lastAssistant?.text, 800),
     };
     return { ...overview, markdown: render(overview, session, summaries) };

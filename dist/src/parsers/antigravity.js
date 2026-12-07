@@ -1,16 +1,15 @@
 import { auxiliaryFingerprint } from '../util/fingerprint.js';
 import { sourceEvents, existingTitles } from './source.js';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { readJsonl } from '../util/jsonl.js';
-import { canonicalizePath, findRepoRoot } from '../util/paths.js';
+import { canonicalizePath, findRepoRoot, sessionHome } from '../util/paths.js';
 import { importSqlite } from '../util/sqlite.js';
 import { clip, oneLine, stripPromptEnvelope } from '../util/text.js';
 import { emptyProviderStats, } from '../types.js';
-const BRAIN_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+const brainDir = () => path.join(sessionHome(), '.gemini', 'antigravity', 'brain');
 /** The IDE's own project↔session mapping: one SQLite file per conversation. */
-const CONVERSATIONS_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
+const conversationsDir = () => path.join(sessionHome(), '.gemini', 'antigravity', 'conversations');
 const TRANSCRIPTS = ['transcript.jsonl', 'transcript_full.jsonl'];
 /** Args whose value is an absolute path we can use to locate the repository. */
 const PATH_ARGS = ['AbsolutePath', 'DirectoryPath', 'SearchPath', 'TargetFile', 'FilePath'];
@@ -142,7 +141,7 @@ export function workspaceFromTrajectoryBlob(data) {
  * root, or a path from some other tree the session happened to touch first.
  */
 async function workspaceFromConversation(id) {
-    const file = path.join(CONVERSATIONS_DIR, `${id}.db`);
+    const file = path.join(conversationsDir(), `${id}.db`);
     if (!(await fs.access(file).then(() => true, () => false)))
         return undefined;
     const { DatabaseSync } = await importSqlite();
@@ -228,7 +227,7 @@ export const antigravityAdapter = {
     async listCandidates() {
         let dirs;
         try {
-            dirs = await fs.readdir(BRAIN_DIR);
+            dirs = await fs.readdir(brainDir());
         }
         catch {
             return [];
@@ -237,7 +236,7 @@ export const antigravityAdapter = {
         for (const id of dirs) {
             if (id.startsWith('.'))
                 continue;
-            const file = await transcriptPath(path.join(BRAIN_DIR, id));
+            const file = await transcriptPath(path.join(brainDir(), id));
             if (!file)
                 continue;
             const stat = await fs.stat(file).catch(() => undefined);

@@ -36,6 +36,7 @@ DSH 会话可被物理迁移到 `~/.dsh/sessions-archive/`（见 `docs/cold-arch
 
 默认结构化索引改为 `~/.1agents/session-reader/index-v3.db`，旧 `index.db` 不自动修改或复制。
 默认向量库为 `~/.1agents/session-reader/semantic-v1.db`，与结构化索引分开。
+`SESSION_READER_HOME` 可显式覆盖主目录（同时作用于所有 provider 源目录与默认索引路径）；当隔离 ACP profile 将 `$HOME` 指向不含会话目录的 profile 根目录时，会自动安全回退到 `os.userInfo().homedir`（可通过 `SESSION_READER_NO_HOME_FALLBACK=1` 关闭）。
 `SESSION_READER_DB`、`SESSION_READER_SEMANTIC_DB` 可分别指定隔离路径。
 不要将两者设为同一路径，不要让旧 reader 打开新版本专用数据库。
 有内容而 schema 不匹配的数据库会被拒绝写入，而不是删除。

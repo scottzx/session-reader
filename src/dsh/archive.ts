@@ -11,9 +11,8 @@
  * directory overrides (and mocked `os.homedir()` in tests) take effect.
  */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { expandHome, isInside } from '../util/paths.js';
+import { expandHome, isInside, sessionHome } from '../util/paths.js';
 import { readSuperagentBindings, superagentSkipReason } from './superagent.js';
 import { unarchiveViaHost, type HostUnarchiveOutcome } from './host-rpc.js';
 
@@ -38,7 +37,7 @@ function envPath(name: string): string | undefined {
 }
 
 export function dshPaths(): DshPaths {
-  const home = envPath('DSH_HOME') ?? path.join(os.homedir(), '.dsh');
+  const home = envPath('DSH_HOME') ?? path.join(sessionHome(), '.dsh');
   return {
     home,
     sessionsDir: envPath('DSH_SESSIONS_DIR') ?? path.join(home, 'sessions'),

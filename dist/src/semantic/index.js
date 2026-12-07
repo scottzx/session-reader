@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createEmbeddingClient, embeddingProfile } from '@1agents/artifact-index/embeddings';
@@ -10,11 +9,11 @@ import { decodeText, encodeText } from '../store/nul.js';
 import { parseSince } from '../resolver.js';
 import { selectSession } from '../identity.js';
 import { isCallerSession } from '../search.js';
-import { canonicalizePath, isInside } from '../util/paths.js';
+import { canonicalizePath, isInside, sessionHome } from '../util/paths.js';
 import { turnNoAt } from '../turns.js';
 import { CHUNKER, chunkText, hash } from './chunks.js';
 const VERSION = '1';
-export const semanticDbPath = () => process.env.SESSION_READER_SEMANTIC_DB || path.join(os.homedir(), '.1agents', 'session-reader', 'semantic-v1.db');
+export const semanticDbPath = () => process.env.SESSION_READER_SEMANTIC_DB || path.join(sessionHome(), '.1agents', 'session-reader', 'semantic-v1.db');
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const scopeKey = (o) => hash([o.workspace ? canonicalizePath(o.workspace) : null, o.provider ?? null, o.sessionId ?? null, o.since ?? null]);
 const aliasOf = (model) => {

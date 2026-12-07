@@ -8,6 +8,8 @@ export type {
   ProviderStats,
   SessionOverview,
   SessionStats,
+  StepItem,
+  StepSnapshot,
   TokenUsage,
   AsyncJob,
   CommandRecord,
@@ -103,7 +105,15 @@ export {
   type ProjectMapping, type ProjectWeekActivity, type ProjectWeek, type ProjectWeekOptions, type ProjectWeekPage,
 } from './projects.js';
 export type { ProviderAdapter, SessionCandidate } from './parsers/provider.js';
-export { canonicalizePath, isInside, slugifyWorkspace } from './util/paths.js';
+export {
+  canonicalizePath,
+  isInside,
+  resolveSessionHome,
+  sessionHome,
+  slugifyWorkspace,
+  type SessionHomeOptions,
+  type SessionHomeResolution,
+} from './util/paths.js';
 export { defaultDbPath, openStore, resetStoreCache } from './store/db.js';
 export {
   indexSession,
@@ -136,9 +146,11 @@ export {
   agentTargets,
   bundledSkillDir,
   describeState,
+  discoverAcpProfileHomes,
   installSkill,
   skillStatus,
   uninstallSkill,
+  type AcpProfileHome,
   type AgentStatus,
   type AgentTarget,
   type EntryState,
@@ -146,6 +158,7 @@ export {
   type InstallOptions,
   type InstallResult,
   type SkillAgent,
+  type SkillStatusOptions,
   type UninstallResult,
 } from './skill.js';
 export {

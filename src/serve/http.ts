@@ -15,10 +15,9 @@ import { buildOverview } from '../overview.js';
 import { retrieveSessions } from '../retrieval.js';
 import { canonicalizePath } from '../util/paths.js';
 import type { AgentProvider, TurnKind } from '../types.js';
-import { buildManifest, nodeIdentity, sessionUri } from './node.js';
+import { buildManifest, nodeIdentity, sessionUri, SESSION_CAPABILITIES, SESSION_METHODS } from './node.js';
 import { DEFAULT_PORTS, type Reachability } from '@1agents/dreammate-network';
 import { reportAndHoldRegistration } from '@1agents/dreammate-node/client';
-import { SESSION_CAPABILITIES } from './node.js';
 
 /** 约定端口，由 L0 协议包定义——Control Plane 的 pull 探测照着它找服务。 */
 export const DEFAULT_PORT = DEFAULT_PORTS['session-registry'];
@@ -220,29 +219,183 @@ async function route(ctx: Ctx): Promise<{ status: number; body: unknown }> {
   return { status: 404, body: { error: `no route: ${pathname}` } };
 }
 
+const INVOKE_MAX_BYTES = 64 * 1024;
+
+function readInvokeBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > INVOKE_MAX_BYTES) {
+        reject(Object.assign(new Error('invoke request body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function setParam(search: URLSearchParams, key: string, value: unknown): void {
+  if (value === undefined || value === null) return;
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    search.set(key, String(value));
+  }
+}
+
+function invokeToUrl(origin: string, method: string, params: Record<string, unknown>): { url?: URL; error?: { status: number; body: unknown } } {
+  const requireId = (): string | undefined => {
+    const raw = params.sessionId ?? params.id;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+  };
+
+  switch (method) {
+    case 'sessions.list': {
+      const target = new URL('/v1/sessions', origin);
+      setParam(target.searchParams, 'limit', params.limit);
+      setParam(target.searchParams, 'scope', params.scope);
+      setParam(target.searchParams, 'since', params.since);
+      setParam(target.searchParams, 'provider', params.provider);
+      return { url: target };
+    }
+    case 'sessions.read': {
+      const id = requireId();
+      if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
+      return { url: new URL(`/v1/sessions/${encodeURIComponent(id)}`, origin) };
+    }
+    case 'sessions.turns': {
+      const id = requireId();
+      if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
+      const target = new URL(`/v1/sessions/${encodeURIComponent(id)}/turns`, origin);
+      setParam(target.searchParams, 'provider', params.provider);
+      setParam(target.searchParams, 'metadataOnly', params.metadataOnly);
+      setParam(target.searchParams, 'maxTurns', params.maxTurns);
+      setParam(target.searchParams, 'maxBytes', params.maxBytes);
+      return { url: target };
+    }
+    case 'sessions.content': {
+      const id = requireId();
+      if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
+      const target = new URL(`/v1/sessions/${encodeURIComponent(id)}/content`, origin);
+      setParam(target.searchParams, 'turns', params.turns);
+      setParam(target.searchParams, 'raw', params.raw);
+      setParam(target.searchParams, 'call', params.call);
+      setParam(target.searchParams, 'artifact', params.artifact);
+      setParam(target.searchParams, 'cursor', params.cursor);
+      setParam(target.searchParams, 'maxChars', params.maxChars);
+      const events = Array.isArray(params.event) ? params.event : params.event !== undefined ? [params.event] : [];
+      for (const item of events) {
+        if (typeof item === 'string' && item.trim()) target.searchParams.append('event', item);
+      }
+      return { url: target };
+    }
+    case 'sessions.metadata': {
+      const id = requireId();
+      if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
+      const target = new URL(`/v1/sessions/${encodeURIComponent(id)}/metadata`, origin);
+      setParam(target.searchParams, 'provider', params.provider);
+      setParam(target.searchParams, 'maxBytes', params.maxBytes);
+      return { url: target };
+    }
+    case 'sessions.search': {
+      const query = typeof params.q === 'string' ? params.q : (typeof params.query === 'string' ? params.query : undefined);
+      if (!query || !query.trim()) return { error: { status: 400, body: { error: 'missing required parameter: q' } } };
+      const target = new URL('/v1/search', origin);
+      target.searchParams.set('q', query);
+      setParam(target.searchParams, 'mode', params.mode);
+      setParam(target.searchParams, 'model', params.model);
+      setParam(target.searchParams, 'scope', params.scope);
+      setParam(target.searchParams, 'since', params.since);
+      setParam(target.searchParams, 'limit', params.limit);
+      setParam(target.searchParams, 'provider', params.provider);
+      setParam(target.searchParams, 'area', params.area);
+      setParam(target.searchParams, 'session', params.sessionId ?? params.session);
+      const kinds = params.kinds ?? params.kind;
+      if (Array.isArray(kinds)) target.searchParams.set('kind', kinds.map(String).join(','));
+      else setParam(target.searchParams, 'kind', kinds);
+      setParam(target.searchParams, 'regex', params.regex);
+      setParam(target.searchParams, 'case', params.caseSensitive ?? params.case);
+      setParam(target.searchParams, 'context', params.context);
+      setParam(target.searchParams, 'max-hits', params.maxPerSession ?? params['max-hits']);
+      setParam(target.searchParams, 'operator', params.operator);
+      setParam(target.searchParams, 'sort', params.sort);
+      setParam(target.searchParams, 'cursor', params.cursor);
+      setParam(target.searchParams, 'include-self', params.includeSelf ?? params['include-self']);
+      const terms = Array.isArray(params.terms) ? params.terms : (Array.isArray(params.term) ? params.term : []);
+      for (const term of terms) {
+        if (typeof term === 'string' && term) target.searchParams.append('term', term);
+      }
+      return { url: target };
+    }
+    case 'sessions.graph': {
+      const id = requireId();
+      if (!id) return { error: { status: 400, body: { error: 'missing required parameter: sessionId' } } };
+      return { url: new URL(`/v1/graph/${encodeURIComponent(id)}`, origin) };
+    }
+    default:
+      return { error: { status: 404, body: { error: `unknown method: ${method}` } } };
+  }
+}
+
 export function createServer(options: ServeOptions = {}): http.Server {
   return http.createServer((req, res) => {
     void (async () => {
       try {
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const url = new URL(req.url ?? '/', options.baseUrl ?? `http://${req.headers.host ?? 'localhost'}`);
+        const isReadOnlyInvoke = req.method === 'POST' && url.pathname === '/invoke';
+        if (req.method !== 'GET' && req.method !== 'HEAD' && !isReadOnlyInvoke) {
           return json(res, 405, { error: 'read-only service: GET only' });
         }
-        const url = new URL(req.url ?? '/', options.baseUrl ?? `http://${req.headers.host ?? 'localhost'}`);
         if (options.token) {
           const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
           if (bearer !== options.token) return json(res, 401, { error: 'unauthorized' });
         }
         const caller = req.headers['x-caller-session'];
-        const { status, body } = await route({
-          url,
-          caller: typeof caller === 'string' ? caller : undefined,
-        });
+        const callerId = typeof caller === 'string' ? caller : undefined;
+
+        if (isReadOnlyInvoke) {
+          const raw = await readInvokeBody(req);
+          let payload: Record<string, unknown>;
+          try {
+            const parsed: unknown = raw.trim() ? JSON.parse(raw) : {};
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              return json(res, 400, { error: 'invalid invoke payload: expected JSON object' });
+            }
+            payload = parsed as Record<string, unknown>;
+          } catch {
+            return json(res, 400, { error: 'invalid JSON body' });
+          }
+          const method = typeof payload.method === 'string' && payload.method.trim()
+            ? payload.method.trim()
+            : (typeof payload.capability === 'string' && payload.capability.trim() ? payload.capability.trim() : undefined);
+          if (!method) return json(res, 400, { error: 'missing method' });
+          let params: Record<string, unknown>;
+          if (payload.params !== undefined) {
+            if (!payload.params || typeof payload.params !== 'object' || Array.isArray(payload.params)) {
+              return json(res, 400, { error: 'invalid params: expected JSON object' });
+            }
+            params = payload.params as Record<string, unknown>;
+          } else {
+            const { method: _m, capability: _c, ...rest } = payload;
+            params = rest;
+          }
+          const dispatched = invokeToUrl(url.origin, method, params);
+          if (dispatched.error) return json(res, dispatched.error.status, dispatched.error.body);
+          const { status, body } = await route({ url: dispatched.url!, caller: callerId });
+          return json(res, status, body);
+        }
+
+        const { status, body } = await route({ url, caller: callerId });
         json(res, status, body);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
+        const explicitStatus = (error as { status?: number }).status;
         // A bad session id reads as "not found", not as a server fault.
         const code = (error as { code?: string }).code;
-        const status = code === 'SEMANTIC_INVALID_QUERY' ? 400 : code?.startsWith('SEMANTIC_') || code === 'EMBEDDING_UNAVAILABLE' ? 503 : /not found|missing|no session/i.test(message) ? 404 : 500;
+        const status = explicitStatus ?? (code === 'SEMANTIC_INVALID_QUERY' ? 400 : code?.startsWith('SEMANTIC_') || code === 'EMBEDDING_UNAVAILABLE' ? 503 : /not found|missing|no session/i.test(message) ? 404 : /raw requires event/i.test(message) ? 400 : 500);
         json(res, status, { error: message, ...(code ? { code } : {}) });
       }
     })();
@@ -282,14 +435,16 @@ export async function serve(options: ServeOptions = {}): Promise<http.Server> {
           id: 'session-registry',
           name: 'session-reader',
           kind: 'session_registry',
+          execution: 'http',
           capabilities: [...SESSION_CAPABILITIES],
+          methods: SESSION_METHODS,
           port,
           reachability,
           resources: [{ scheme: 'session' }],
         });
   console.log(`1session serve — node ${identity.name} (${identity.node_id})`);
   console.log(`  http://${host}:${port}/manifest`);
-  console.log(`  capabilities: sessions.list, sessions.read, sessions.turns, sessions.search, sessions.graph`);
+  console.log(`  capabilities: ${SESSION_CAPABILITIES.join(', ')}`);
   if (reported) {
     console.log(
       reported.ok

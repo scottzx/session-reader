@@ -12,14 +12,13 @@
  *   caches invalidated by `(realPath, mtimeMs, size, maxBytes)`.
  */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { dshPaths, normalizeDshId } from './dsh/archive.js';
 import { antigravityAdapter } from './parsers/antigravity.js';
 import { grokAdapter } from './parsers/grok.js';
 import { summarizeTurns } from './turns.js';
 import { readJsonl } from './util/jsonl.js';
-import { canonicalizePath, expandHome, isInside } from './util/paths.js';
+import { canonicalizePath, expandHome, isInside, sessionHome } from './util/paths.js';
 import { FileTooLargeError, readZstdJsonl } from './util/zstd.js';
 export const DEFAULT_METADATA_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_TURNS_MAX_BYTES = 64 * 1024 * 1024;
@@ -442,7 +441,7 @@ const OTHER_ADAPTERS = [
     grokAdapter,
 ];
 function providerRootFor(provider) {
-    const home = os.homedir();
+    const home = sessionHome();
     switch (provider) {
         case 'claude': return path.join(home, '.claude');
         case 'codex': return path.join(home, '.codex');
@@ -452,7 +451,7 @@ function providerRootFor(provider) {
     }
 }
 async function locateInClaudeRoot(query) {
-    const root = path.join(os.homedir(), '.claude', 'projects');
+    const root = path.join(sessionHome(), '.claude', 'projects');
     const rootReal = await fs.realpath(root).catch(() => undefined);
     if (!rootReal)
         return undefined;
@@ -477,7 +476,7 @@ async function locateInClaudeRoot(query) {
     return undefined;
 }
 async function locateInCodexRoot(query) {
-    const root = path.join(os.homedir(), '.codex', 'sessions');
+    const root = path.join(sessionHome(), '.codex', 'sessions');
     const rootReal = await fs.realpath(root).catch(() => undefined);
     if (!rootReal)
         return undefined;
@@ -698,6 +697,18 @@ async function extractDshTurns(located, sessionId, maxBytes, maxTurns) {
     const byNativeId = new Map();
     let activeTurn;
     const prevTodos = new Map();
+    const countedAcpCalls = new Set();
+    const countAcpToolCall = (metric, tool) => {
+        if (!metric || !tool || typeof tool !== 'object')
+            return;
+        const callId = tool.toolCallId;
+        if (typeof callId === 'string' && callId) {
+            if (countedAcpCalls.has(callId))
+                return;
+            countedAcpCalls.add(callId);
+        }
+        metric.toolCalls += 1;
+    };
     const targetTurn = (nativeId) => {
         if (nativeId !== undefined && nativeId !== null) {
             const hit = byNativeId.get(String(nativeId));
@@ -774,6 +785,24 @@ async function extractDshTurns(located, sessionId, maxBytes, maxTurns) {
                     metric.inputTokens += input + cacheRead + cacheWrite;
                     metric.outputTokens += output;
                     metric.cachedTokens += cacheRead;
+                }
+                if (metric && Array.isArray(msg?.content)) {
+                    for (const block of msg.content) {
+                        const acpTool = block?.acpTool;
+                        if (acpTool?.tool)
+                            countAcpToolCall(metric, acpTool.tool);
+                    }
+                }
+                break;
+            }
+            case 'assistant/attempt': {
+                const metric = targetTurn(data.turn);
+                if (metric && Array.isArray(data.stream)) {
+                    for (const item of data.stream) {
+                        const tool = item?.chunk?.block?.acpTool?.tool;
+                        if (tool)
+                            countAcpToolCall(metric, tool);
+                    }
                 }
                 break;
             }

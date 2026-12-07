@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import readline from 'node:readline';
 import { decodeZstd } from './util/zstd.js';
 import { callsIn } from './calls.js';
+import { isExactSessionMatch } from './identity.js';
 import { parseEventSpec, summarizeTurns } from './turns.js';
 import { indexedHandle, loadSession, resolveSession, type LoadOptions } from './resolver.js';
 import { openStore, tryIndex } from './store/db.js';
@@ -82,7 +83,7 @@ async function indexedSession(id: string, options: LoadOptions = {}): Promise<{ 
   return tryIndex(async () => {
     const db = await openStore();
     const known = findSessionRow(db, id);
-    const handle = (known && known.id.toLowerCase() === id.toLowerCase() ? await indexedHandle(known) : undefined) ?? await resolveSession(id);
+    const handle = (known && isExactSessionMatch(known, id) ? await indexedHandle(known) : undefined) ?? await resolveSession(id);
     if (!handle) throw new Error(`session not found: ${id}`);
     const refreshed = await refreshSession(db, handle, { edges: false, force: options.force });
     return { db, row: sessionRow(db, refreshed.id)! };

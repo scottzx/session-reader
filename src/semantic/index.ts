@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -11,7 +10,7 @@ import { decodeText, encodeText } from '../store/nul.js';
 import { parseSince } from '../resolver.js';
 import { selectSession } from '../identity.js';
 import { isCallerSession, type SearchOptions, type SearchHit, type SearchMatch } from '../search.js';
-import { canonicalizePath, isInside } from '../util/paths.js';
+import { canonicalizePath, isInside, sessionHome } from '../util/paths.js';
 import { turnNoAt } from '../turns.js';
 import type { SessionRef } from '../types.js';
 import { CHUNKER, chunkText, hash } from './chunks.js';
@@ -50,7 +49,7 @@ export interface SemanticStatus {
   lastBuild: Record<string, unknown> | null;
 }
 const VERSION = '1';
-export const semanticDbPath = (): string => process.env.SESSION_READER_SEMANTIC_DB || path.join(os.homedir(), '.1agents', 'session-reader', 'semantic-v1.db');
+export const semanticDbPath = (): string => process.env.SESSION_READER_SEMANTIC_DB || path.join(sessionHome(), '.1agents', 'session-reader', 'semantic-v1.db');
 const fail = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code });
 const scopeKey = (o: SemanticOptions): string => hash([o.workspace ? canonicalizePath(o.workspace) : null, o.provider ?? null, o.sessionId ?? null, o.since ?? null]);
 const aliasOf = (model: unknown): EmbeddingAlias => {

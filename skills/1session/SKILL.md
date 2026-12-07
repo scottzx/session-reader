@@ -114,9 +114,30 @@ what locating a conversation needs. `turns` keeps the ▸user/◂agent rhythm on
 line at a time, so you find the moment by scanning: an order of magnitude faster
 for "where in here did that happen".
 
-`<session-id>` accepts a full id, a prefix of 6+ characters, or a raw file path.
+`<session-id>` accepts a full id, `session-<uuid>` / `dsh:session-<uuid>` (as shown in DSH & A2A ledgers), a prefix of 6+ characters, or a raw file path.
 Prefer the canonical `provider:full-native-id` returned in JSON or read commands.
 Prefixes are accepted only when unambiguous; never choose the first collision.
+
+## Isolated ACP profiles & DreamMate Gateway (`session-registry`)
+
+Isolated ACP profiles (such as `~/.1agents/acp-profiles/agy2`) override `$HOME`.
+`1session` resolves session stores in order: `SESSION_READER_HOME` env override →
+`$HOME` (when it contains any populated provider store) → safe fallback to
+`os.userInfo().homedir` (with a one-time stderr notice; never falls back out of
+temp directories; set `SESSION_READER_NO_HOME_FALLBACK=1` to disable).
+
+When running inside a sandbox without direct `$HOME` filesystem access, prefer
+calling the local `session-registry` service via DreamMate `dreammate_invoke`
+(`sessions.list`, `sessions.read`, `sessions.turns`, `sessions.content`,
+`sessions.metadata`, `sessions.search`, `sessions.graph`). It exposes full
+method JSON Schemas over `dreammate_inspect` and handles read-only `POST /invoke`
+while remaining strictly read-only.
+
+For DSH sessions driving ACP agents (such as Antigravity), `1session` parses
+nested `acpTool` calls (and interrupted `assistant/attempt` stream chunks),
+file edits, command exit codes, and the latest `update_steps` / `todo/write`
+checklist snapshot (`overview.steps`), surfacing the exact interruption point in
+`overview` and `turns`.
 
 **Where sessions are not the best source.** When the question is about changes
 that actually landed in a repo — a changelog, "what shipped", who touched a file

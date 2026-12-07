@@ -1,4 +1,4 @@
-import { selectSession } from './identity.js';
+import { isExactSessionMatch, selectSession } from './identity.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { antigravityAdapter } from './parsers/antigravity.js';
@@ -201,17 +201,6 @@ export async function findResolvedByWorkspace(
   return listResolvedSessions({ ...options, limit: options.limit ?? 50, workspace: workspacePath });
 }
 
-/**
- * DSH stores its on-disk directory (and `1acp` passes the id) as
- * `session-<uuid>`, while `parsers/dsh.ts` records `native_id` as the bare
- * `<uuid>`. When a prefixed id misses, retry against the stripped id.
- */
-const SESSION_PREFIX = /^session-([0-9a-fA-F-]{8,})$/;
-
-function sessionPrefixId(sessionId: string): string | undefined {
-  return SESSION_PREFIX.exec(sessionId)?.[1];
-}
-
 /** Locates a session by full id, id prefix, or native file path. */
 export async function resolveSession(sessionId: string, provider?: AgentProvider): Promise<ResolvedSession | undefined> {
   const asPath = sessionId.includes('/') ? canonicalizePath(sessionId) : undefined;
@@ -221,14 +210,9 @@ export async function resolveSession(sessionId: string, provider?: AgentProvider
     for (const candidate of await adapter.listCandidates()) handles.push({ adapter, candidate });
   }
   const selectable = handles.map((handle) => ({ ...handle, provider: handle.adapter.provider, native_id: handle.candidate.id, id: `${handle.adapter.provider}:${handle.candidate.id}` }));
-  let chosen = asPath ? handles.find((handle) => handle.candidate.path === asPath) : selectSession(selectable, sessionId);
-  if (!chosen && !asPath) {
-    const bare = sessionPrefixId(sessionId);
-    if (bare) chosen = selectSession(selectable, bare);
-  }
+  const chosen = asPath ? handles.find((handle) => handle.candidate.path === asPath) : selectSession(selectable, sessionId);
   if (!chosen) return undefined;
   return { adapter: chosen.adapter, candidate: chosen.candidate, ref: await chosen.adapter.scanRef(chosen.candidate) };
-
 }
 
 export async function parseSession(sessionId: string): Promise<NormalizedSession> {
@@ -263,9 +247,8 @@ export async function loadSession(
 
     // A session the index already knows can be re-checked with a single stat,
     // instead of walking every provider directory again.
-    const bare = sessionPrefixId(sessionId);
-    const row = findSessionRow(db, sessionId) ?? (bare ? findSessionRow(db, bare) : undefined);
-    const handle = (row && row.id.toLowerCase() === sessionId.toLowerCase() ? await indexedHandle(row) : undefined)
+    const row = findSessionRow(db, sessionId);
+    const handle = (row && isExactSessionMatch(row, sessionId) ? await indexedHandle(row) : undefined)
       ?? (await resolveSession(sessionId));
     if (!handle) throw new Error(`session not found: ${sessionId}`);
     const result = await indexSession(db, handle, { ...(options.force ? { force: true } : {}) });

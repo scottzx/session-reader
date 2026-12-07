@@ -1,13 +1,12 @@
 import { sourceEvents, existingTitles } from './source.js';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { readJsonl } from '../util/jsonl.js';
-import { canonicalizePath } from '../util/paths.js';
+import { canonicalizePath, sessionHome } from '../util/paths.js';
 import { oneLine, stripPromptEnvelope } from '../util/text.js';
 import { emptyProviderStats, } from '../types.js';
 import { toolArgsOf } from './provider.js';
-const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
+const projectsDir = () => path.join(sessionHome(), '.claude', 'projects');
 /** Claude prefixes a failed shell result with its exit status. */
 const EXIT_CODE = /^\s*Exit code (\d+)/;
 /** `tool_result.content` is either a string or a list of text blocks. */
@@ -27,14 +26,14 @@ export const claudeAdapter = {
     async listCandidates() {
         let projects;
         try {
-            projects = await fs.readdir(PROJECTS_DIR);
+            projects = await fs.readdir(projectsDir());
         }
         catch {
             return [];
         }
         const found = [];
         for (const project of projects) {
-            const dir = path.join(PROJECTS_DIR, project);
+            const dir = path.join(projectsDir(), project);
             const files = await fs.readdir(dir).catch(() => []);
             for (const file of files) {
                 if (!file.endsWith('.jsonl'))

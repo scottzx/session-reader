@@ -11,7 +11,10 @@ import {
   isSessionMetadataCached,
   readSessionMetadata,
   readSessionTurns,
+  resetStoreCache,
   resetTelemetryCache,
+  SESSION_CAPABILITIES,
+  SESSION_METHODS,
 } from '../src/index.js';
 
 function compressFrames(chunks: string[]): Buffer {
@@ -377,4 +380,103 @@ test('DreamMate session-registry exposes formal methods schemas and metadataOnly
   assert.equal(turnsBody.turns[0]!.steps, 1);
   assert.equal(turnsBody.turns[0]!.reason, 'completed');
   assert.ok(!JSON.stringify(turnsBody).includes('SECRET_HTTP_PROMPT'));
+});
+
+test('session-registry POST /invoke supports read-only DreamMate methods, session- prefix, token auth, and exposes full method schemas', async (t) => {
+  const root = await makeTempRoot(t, '1session-invoke-http-');
+  const prevDshHome = process.env.DSH_HOME;
+  const prevDb = process.env.SESSION_READER_DB;
+  process.env.DSH_HOME = path.join(root, '.dsh');
+  process.env.SESSION_READER_DB = path.join(root, 'index.db');
+  resetStoreCache();
+  t.after(() => {
+    resetStoreCache();
+    if (prevDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevDshHome;
+    if (prevDb === undefined) delete process.env.SESSION_READER_DB;
+    else process.env.SESSION_READER_DB = prevDb;
+  });
+
+  const id = 'ffffffff-1111-4222-8333-444444444444';
+  const dir = path.join(process.env.DSH_HOME, 'sessions', 'proj', `session-${id}`);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'session.v4.jsonl'), [
+    JSON.stringify({ type: 'session', version: 4, id: `session-${id}`, cwd: root }),
+    JSON.stringify({ type: 'session/title', seq: 1, time: 1_700_000_000_500, data: { title: 'Invoke Gateway Contract' } }),
+    JSON.stringify({ type: 'turn/start', seq: 2, time: 1_700_000_001_000, data: { turn: 1 } }),
+    JSON.stringify({ type: 'user/message', seq: 3, time: 1_700_000_001_010, data: { turn: 1, content: [{ type: 'text', text: 'Invoke needle handoff-token-42' }], source: { kind: 'user' } } }),
+    JSON.stringify({ type: 'assistant/message', seq: 4, time: 1_700_000_001_500, data: { turn: 1, message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'Handoff reply complete.' }] } } }),
+    JSON.stringify({ type: 'turn/end', seq: 5, time: 1_700_000_002_000, data: { turn: 1, reason: { kind: 'completed' } } }),
+  ].join('\n') + '\n');
+
+  for (const cap of SESSION_CAPABILITIES) {
+    assert.ok(SESSION_METHODS[cap]?.description, `${cap} must declare description`);
+    assert.ok(SESSION_METHODS[cap]?.parameters, `${cap} must declare parameters JSON Schema`);
+    assert.ok(SESSION_METHODS[cap]?.returns, `${cap} must declare returns JSON Schema`);
+  }
+
+  const server = createServer({ token: 'secret-token' });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const base = `http://127.0.0.1:${addr.port}`;
+  const authHeaders = { 'content-type': 'application/json', authorization: 'Bearer secret-token' };
+
+  // Strict read-only & auth guards
+  assert.equal((await fetch(`${base}/invoke`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'sessions.list', params: {} }) })).status, 401);
+  assert.equal((await fetch(`${base}/manifest`, { method: 'POST', headers: authHeaders, body: '{}' })).status, 405);
+  assert.equal((await fetch(`${base}/invoke`, { method: 'DELETE', headers: authHeaders })).status, 405);
+  assert.equal((await fetch(`${base}/invoke`, { method: 'POST', headers: authHeaders, body: 'not-json' })).status, 400);
+  assert.equal((await fetch(`${base}/invoke`, { method: 'POST', headers: authHeaders, body: JSON.stringify({}) })).status, 400);
+  assert.equal((await fetch(`${base}/invoke`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ method: 'sessions.delete', params: {} }) })).status, 404);
+  assert.equal((await fetch(`${base}/invoke`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ method: 'sessions.read', params: {} }) })).status, 400);
+
+  const invoke = async (method: string, params: Record<string, unknown>) => {
+    const res = await fetch(`${base}/invoke`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ method, params }),
+    });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+
+  const list = await invoke('sessions.list', { provider: 'dsh', limit: 5 });
+  assert.equal(list.status, 200);
+  assert.ok(Array.isArray(list.body.sessions) && (list.body.sessions as { id: string }[]).some((s) => s.id === id));
+
+  const read = await invoke('sessions.read', { sessionId: `session-${id}` });
+  assert.equal(read.status, 200);
+  assert.equal((read.body.session as { id: string }).id, id);
+
+  const turns = await invoke('sessions.turns', { sessionId: `session-${id}` });
+  assert.equal(turns.status, 200);
+  assert.equal((turns.body.turns as unknown[]).length, 1);
+
+  const turnsMeta = await invoke('sessions.turns', { sessionId: `session-${id}`, metadataOnly: true });
+  assert.equal(turnsMeta.status, 200);
+  assert.equal(turnsMeta.body.available, true);
+  assert.ok(!JSON.stringify(turnsMeta.body).includes('handoff-token-42'));
+
+  const content = await invoke('sessions.content', { sessionId: `session-${id}`, turns: '1' });
+  assert.equal(content.status, 200);
+  assert.ok(JSON.stringify(content.body.items).includes('Handoff reply complete.'));
+
+  const metadata = await invoke('sessions.metadata', { sessionId: `session-${id}` });
+  assert.equal(metadata.status, 200);
+  assert.equal(metadata.body.title, 'Invoke Gateway Contract');
+
+  const search = await invoke('sessions.search', { q: 'Handoff reply complete', sessionId: `session-${id}` });
+  assert.equal(search.status, 200);
+  assert.equal(search.body.total, 1);
+
+  const graph = await invoke('sessions.graph', { sessionId: `session-${id}` });
+  assert.equal(graph.status, 200);
+  assert.equal(graph.body.session, `dsh:${id}`);
+
+  const manifestRes = await fetch(`${base}/manifest`, { headers: { authorization: 'Bearer secret-token' } });
+  const manifest = await manifestRes.json() as { services: { methods?: Record<string, unknown>; capabilities?: string[] }[] };
+  assert.deepEqual(manifest.services[0]!.capabilities, [...SESSION_CAPABILITIES]);
+  assert.ok(manifest.services[0]!.methods?.['sessions.content']);
+  assert.ok(manifest.services[0]!.methods?.['sessions.metadata']);
 });

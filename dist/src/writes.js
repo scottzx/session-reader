@@ -16,10 +16,12 @@ const EDIT_TOOLS = new Set([
 const FILE_ARGS = [
     'file_path',
     'filePath',
+    'FilePath',
     'notebook_path',
     'target_file',
     'TargetFile',
     'AbsolutePath',
+    'Path',
     'path',
 ];
 const SHELL_TOOLS = new Set([

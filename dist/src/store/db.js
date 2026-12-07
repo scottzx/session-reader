@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { sessionHome } from '../util/paths.js';
 import { importSqlite } from '../util/sqlite.js';
 import { DDL, SCHEMA_VERSION } from './schema.js';
 /** Where the index lives. `SESSION_READER_DB` overrides it (tests, CI). */
@@ -8,7 +8,7 @@ export function defaultDbPath() {
     const override = process.env.SESSION_READER_DB;
     if (override)
         return override;
-    return path.join(os.homedir(), '.1agents', 'session-reader', `index-v${SCHEMA_VERSION}.db`);
+    return path.join(sessionHome(), '.1agents', 'session-reader', `index-v${SCHEMA_VERSION}.db`);
 }
 let cached;
 let cachedPath;

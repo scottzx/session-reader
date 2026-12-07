@@ -1,4 +1,4 @@
-import { selectSession } from '../identity.js';
+import { selectSession, stripSessionPrefix } from '../identity.js';
 import { decodeText } from './nul.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { turnStartsFrom } from '../turns.js';
@@ -42,18 +42,25 @@ export function sessionRow(db: DatabaseSync, id: string): SessionRow | undefined
   return db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
 }
 
-/** Resolves a full id, an id prefix, or a native id against the index. */
-export function findSessionRow(db: DatabaseSync, needle: string): SessionRow | undefined {
+function querySessionRows(db: DatabaseSync, needle: string, originalNeedle: string): SessionRow | undefined {
   const lower = needle.toLowerCase();
   const colon = lower.indexOf(':');
   const provider = colon >= 0 ? lower.slice(0, colon) : undefined;
   const native = colon >= 0 ? lower.slice(colon + 1) : lower;
   const exact = db.prepare('SELECT * FROM sessions WHERE lower(id) = ? OR (lower(native_id) = ? AND (? IS NULL OR provider = ?))').all(lower, native, provider ?? null, provider ?? null) as unknown as SessionRow[];
-  if (exact.length) return selectSession(exact, needle);
+  if (exact.length) return selectSession(exact, originalNeedle);
   if (native.length < 6) return undefined;
   const rows = db.prepare('SELECT * FROM sessions WHERE substr(lower(native_id), 1, ?) = ? AND (? IS NULL OR provider = ?)').all(native.length, native, provider ?? null, provider ?? null) as unknown as SessionRow[];
-  return selectSession(rows, needle);
+  return selectSession(rows, originalNeedle);
+}
 
+/** Resolves a full id, an id prefix, or a native id against the index. */
+export function findSessionRow(db: DatabaseSync, needle: string): SessionRow | undefined {
+  const direct = querySessionRows(db, needle, needle);
+  if (direct) return direct;
+  const stripped = stripSessionPrefix(needle);
+  if (!stripped) return undefined;
+  return querySessionRows(db, `${stripped.provider}:${stripped.bare}`, needle);
 }
 
 export interface ListQuery {

@@ -13,7 +13,7 @@ export type { AccessDescriptor, NetworkService, NodeIdentity, NodeManifest, Reac
  * The capabilities this Service answers for. Names are the network-facing
  * spelling of the CLI verbs: `1session overview` is `sessions.read`.
  */
-export declare const SESSION_CAPABILITIES: readonly ["sessions.list", "sessions.read", "sessions.turns", "sessions.search", "sessions.graph"];
+export declare const SESSION_CAPABILITIES: readonly ["sessions.list", "sessions.read", "sessions.turns", "sessions.content", "sessions.metadata", "sessions.search", "sessions.graph"];
 /** Formal method contracts advertised in `/manifest` for DreamMate Network callers. */
 export declare const SESSION_METHODS: Record<string, MethodDescriptor>;
 export declare function buildManifest(baseUrl: string): Promise<NodeManifest>;

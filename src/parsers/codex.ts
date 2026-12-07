@@ -1,9 +1,8 @@
 import { sourceEvents, existingTitles } from './source.js';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { readJsonl } from '../util/jsonl.js';
-import { canonicalizePath } from '../util/paths.js';
+import { canonicalizePath, sessionHome } from '../util/paths.js';
 import { looksLikeInstructions, oneLine, stripPromptEnvelope } from '../util/text.js';
 import { toolArgsOf, type ProviderAdapter, type SessionCandidate } from './provider.js';
 import {
@@ -17,7 +16,7 @@ import {
   type TurnEvent,
 } from '../types.js';
 
-const SESSIONS_DIR = path.join(os.homedir(), '.codex', 'sessions');
+const sessionsDir = () => path.join(sessionHome(), '.codex', 'sessions');
 const ROLLOUT = /^rollout-.*?-([0-9a-fA-F-]{36})\.jsonl$/;
 
 interface Line {
@@ -186,7 +185,7 @@ export const codexAdapter: ProviderAdapter = {
 
   async listCandidates(): Promise<SessionCandidate[]> {
     const files: string[] = [];
-    await walkRollouts(SESSIONS_DIR, files);
+    await walkRollouts(sessionsDir(), files);
     const found: SessionCandidate[] = [];
     for (const file of files) {
       const stat = await fs.stat(file).catch(() => undefined);

@@ -43,7 +43,8 @@ const USAGE = `1session — cross-agent session Read Plane
   1session web [--port 7780] [--host 127.0.0.1] [--open] [--scope <path>|cwd|global]
                           起独立 Web 端，浏览历史会话列表、对话与文件（无需 DSH）
   1session skill install|status|uninstall [--agent claude,codex,antigravity,grok,dsh]
-                          [--copy] [--force] [--dry-run] [--json]  装到五家智能体的 skills 目录
+                          [--home <dir>] [--acp-profiles] [--copy] [--force] [--dry-run] [--json]
+                          装到五家智能体（及可选隔离 ACP profiles）的 skills 目录
   1session search <query> [--scope <path>|cwd|global] [--since 24h] [--limit n] [--provider name]
                           [--kind user,assistant,thinking,tool_call,tool_result]
                           [--regex] [--case] [--context n] [--max-hits n]
@@ -67,7 +68,7 @@ Providers: antigravity (~/.gemini/antigravity/brain), claude (~/.claude/projects
 const BOOLEAN_FLAGS = new Set([
     'json', 'failed', 'digest', 'regex', 'case', 'all', 'force', 'no-index', 'global',
     'copy', 'dry-run', 'no-report', 'include-self', 'open', 'weekly', 'semantic', 'list',
-    'no-redact', 'redact',
+    'no-redact', 'redact', 'acp-profiles',
 ]);
 function parseArgs(argv) {
     const [command = 'help', ...rest] = argv;
@@ -690,28 +691,33 @@ async function main() {
                 ?.split(',')
                 .map((name) => name.trim())
                 .filter(Boolean);
+            const home = str(flags.home) ? canonicalizePath(str(flags.home)) : undefined;
+            const includeAcpProfiles = flags['acp-profiles'] === true;
             const options = {
                 ...(agents?.length ? { agents } : {}),
+                ...(home ? { home } : {}),
+                ...(includeAcpProfiles ? { includeAcpProfiles: true } : {}),
                 mode: flags.copy === true ? 'copy' : 'link',
                 force: flags.force === true,
                 dryRun: flags['dry-run'] === true,
             };
             const action = positional[0] ?? 'status';
+            const labelOf = (row) => row.profile ? `${row.profile}:${row.agent}` : row.agent;
             if (action === 'status') {
-                const rows = skillStatus();
+                const rows = skillStatus({ ...(home ? { home } : {}), ...(includeAcpProfiles ? { includeAcpProfiles: true } : {}) });
                 print(json, { source: bundledSkillDir(), agents: rows }, [
                     `skill 源：${bundledSkillDir()}`,
                     '',
-                    ...rows.map((row) => `  ${row.agent.padEnd(12)} ${row.installed ? '✓' : '·'} ${describeState(row.state).padEnd(28)} ${row.entryPath}`),
+                    ...rows.map((row) => `  ${labelOf(row).padEnd(20)} ${row.installed ? '✓' : '·'} ${describeState(row.state).padEnd(28)} ${row.entryPath}`),
                     '',
-                    '> ✓ = 该智能体已安装。1session skill install 装入，--copy 用拷贝代替链接。',
+                    '> ✓ = 该智能体已安装。1session skill install 装入（--acp-profiles 覆盖隔离 ACP profiles），--copy 用拷贝代替链接。',
                 ].join('\n'));
                 break;
             }
             if (action === 'install' || action === 'uninstall') {
                 const results = action === 'install' ? await installSkill(options) : await uninstallSkill(options);
                 print(json, results, results
-                    .map((row) => `  ${row.agent.padEnd(12)} ${row.action.padEnd(10)} ${row.note}`)
+                    .map((row) => `  ${labelOf(row).padEnd(20)} ${row.action.padEnd(10)} ${row.note}`)
                     .join('\n') || '  无目标');
                 break;
             }

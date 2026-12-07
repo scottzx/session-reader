@@ -30,6 +30,8 @@ export const SESSION_CAPABILITIES = [
   'sessions.list',
   'sessions.read',
   'sessions.turns',
+  'sessions.content',
+  'sessions.metadata',
   'sessions.search',
   'sessions.graph',
 ] as const;
@@ -71,6 +73,28 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
         uri: { type: 'string' },
         session: { type: 'object' },
         stats: { type: 'object' },
+        steps: {
+          type: 'object',
+          description: 'Latest checklist/todo snapshot (`update_steps` or `todo/write`), when present.',
+          properties: {
+            source: { type: 'string', enum: ['update_steps', 'todo/write'] },
+            turn: { type: 'integer', minimum: 1 },
+            eventIndex: { type: 'integer', minimum: 0 },
+            timestamp: { type: 'string' },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  status: { type: 'string' },
+                },
+                required: ['title', 'status'],
+              },
+            },
+          },
+          required: ['source', 'items'],
+        },
         markdown: { type: 'string' },
       },
       required: ['uri', 'session', 'stats'],
@@ -82,6 +106,7 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
       type: 'object',
       properties: {
         sessionId: { type: 'string', description: 'Session id (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+        provider: { type: 'string', enum: ['dsh', 'claude', 'codex', 'antigravity', 'grok'], description: 'Optional provider hint when metadataOnly=true.' },
         metadataOnly: {
           type: 'boolean',
           description: 'When true, returns zero-content SessionTurnsResult (steps, toolCalls, tokens, todo diff counts; never prompt/assistant text or tool args).',
@@ -142,6 +167,62 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
       required: ['turns'],
     },
   },
+  'sessions.content': {
+    description: 'Read paginated Tier-3 session content by turn range, event selector/locator, native tool call ID, or artifact path.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session id (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+        turns: { type: 'string', description: 'Turn selector (e.g. "1", "74-76", "1,3,5"). Defaults to "1" when event/call/artifact are omitted.' },
+        event: {
+          oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          description: 'Event index/range (e.g. "2690-2706") or exact locator (`event:...`).',
+        },
+        raw: { type: 'boolean', description: 'When true (requires event), returns original JSONL records verbatim.' },
+        call: { type: 'string', description: 'Native tool call ID or locator to inspect arguments and paired results.' },
+        artifact: { type: 'string', description: 'Registered artifact path to read.' },
+        cursor: { type: 'string', description: 'Opaque pagination cursor returned by a previous call.' },
+        maxChars: { type: 'integer', minimum: 1, maximum: 1000000, description: 'Character budget per page (default 32000).' },
+      },
+      required: ['sessionId'],
+    },
+    returns: {
+      type: 'object',
+      properties: {
+        session: { type: 'object' },
+        items: { type: 'array', items: { type: 'object' } },
+        summaries: { type: 'array', items: { type: 'object' } },
+        tools: { type: 'array', items: { type: 'object' } },
+        nextCursor: { type: 'string' },
+      },
+      required: ['session', 'items'],
+    },
+  },
+  'sessions.metadata': {
+    description: 'Read zero-content metadata (title, cwd, canonical workspace, worktree flag) for a single session.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session id (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+        provider: { type: 'string', enum: ['dsh', 'claude', 'codex', 'antigravity', 'grok'] },
+        maxBytes: { type: 'integer', minimum: 1, description: 'Maximum bytes to scan (default 16 MiB).' },
+      },
+      required: ['sessionId'],
+    },
+    returns: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        provider: { type: 'string' },
+        title: { type: 'string' },
+        cwd: { type: 'string' },
+        workspacePath: { type: 'string' },
+        workspaceLabel: { type: 'string' },
+        isWorktree: { type: 'boolean' },
+      },
+      required: ['sessionId'],
+    },
+  },
   'sessions.search': {
     description: 'Search local sessions in keyword (default) or semantic mode.',
     parameters: {
@@ -150,10 +231,25 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
         q: { type: 'string', description: 'Search query string.' },
         mode: { type: 'string', enum: ['keyword', 'semantic'] },
         model: { type: 'string', enum: ['qwen3', 'embeddinggemma2'] },
-        scope: { type: 'string' },
-        since: { type: 'string' },
+        scope: { type: 'string', description: 'Workspace path prefix, or "global" for all workspaces.' },
+        since: { type: 'string', description: 'Relative duration (e.g. "24h", "7d") or ISO timestamp.' },
         limit: { type: 'integer', minimum: 1 },
         provider: { type: 'string', enum: ['dsh', 'claude', 'codex', 'antigravity', 'grok'] },
+        area: { type: 'string', enum: ['dialogue', 'tools', 'artifacts', 'all'] },
+        sessionId: { type: 'string', description: 'Restrict search to one session (`<uuid>`, `session-<uuid>`, or `<provider>:<id>`).' },
+        kinds: {
+          oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string', enum: ['user', 'assistant', 'thinking', 'tool_call', 'tool_result'] } }],
+          description: 'Filter event kinds (comma-separated string or array).',
+        },
+        regex: { type: 'boolean' },
+        caseSensitive: { type: 'boolean' },
+        context: { type: 'integer', minimum: 0 },
+        maxPerSession: { type: 'integer', minimum: 1 },
+        terms: { type: 'array', items: { type: 'string' } },
+        operator: { type: 'string', enum: ['and', 'or'] },
+        sort: { type: 'string', enum: ['relevance', 'time'] },
+        cursor: { type: 'string' },
+        includeSelf: { type: 'boolean' },
       },
       required: ['q'],
     },
