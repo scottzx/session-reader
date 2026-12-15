@@ -27,6 +27,27 @@ function extractExitCode(text) {
     const acp = ACP_EXIT_CODE.exec(text);
     return acp ? Number(acp[1]) : undefined;
 }
+const CLOSED_TIMELINE_STATUS = new Set(['done', 'skipped', 'failed', 'cancelled', 'canceled']);
+function cleanStringList(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const out = [];
+    for (const item of raw) {
+        if (typeof item === 'string' && item.trim())
+            out.push(item.trim());
+    }
+    return out;
+}
+function parseDonePair(raw) {
+    if (!Array.isArray(raw) || raw.length < 2)
+        return undefined;
+    const a = raw[0];
+    const b = raw[1];
+    if (typeof a === 'number' && Number.isFinite(a) && typeof b === 'number' && Number.isFinite(b)) {
+        return [a, b];
+    }
+    return undefined;
+}
 function normalizeStepStatus(raw) {
     const value = typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : 'pending';
     return value === 'completed' ? 'done' : value;
@@ -267,6 +288,13 @@ export const dshAdapter = {
         const stepSnapshots = [];
         let lastTodoKey;
         const acpCalls = new Map();
+        const timelineTrees = new Map();
+        const timelineTaskHistory = new Map();
+        const prevTreeKeys = new Map();
+        const prevTreeStatuses = new Map();
+        const treeEvents = { snapshots: 0, created: 0, updated: 0, closed: 0 };
+        let latestTreeId;
+        const timelineReports = new Map();
         // An explicit `timestamp: undefined` is not the same object as one without
         // the key, and the index stores absent columns as absent — so a session read
         // back from it would stop deep-equalling a fresh parse.
@@ -531,6 +559,185 @@ export const dshAdapter = {
                     });
                     break;
                 }
+                case 'plugin:timeline/tree': {
+                    const rawTree = data.tree && typeof data.tree === 'object' && !Array.isArray(data.tree)
+                        ? data.tree
+                        : undefined;
+                    if (!rawTree)
+                        break;
+                    const treeId = typeof rawTree.id === 'string' && rawTree.id.trim()
+                        ? rawTree.id.trim()
+                        : `tree-${timelineTrees.size + 1}`;
+                    const treeTitle = typeof rawTree.title === 'string' && rawTree.title.trim()
+                        ? rawTree.title.trim()
+                        : treeId;
+                    const treeDescription = typeof rawTree.description === 'string' && rawTree.description.trim()
+                        ? rawTree.description.trim()
+                        : undefined;
+                    const curEventIndex = turns.length ? turns.length - 1 : undefined;
+                    const rawTasks = Array.isArray(rawTree.tasks) ? rawTree.tasks : [];
+                    const tasks = [];
+                    const nextStatuses = new Map();
+                    for (const entry of rawTasks) {
+                        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+                            continue;
+                        const rec = entry;
+                        const rawId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : undefined;
+                        const taskTitle = typeof rec.title === 'string' && rec.title.trim()
+                            ? rec.title.trim()
+                            : (rawId ?? '');
+                        if (!taskTitle)
+                            continue;
+                        const taskId = rawId ?? taskTitle;
+                        const status = normalizeStepStatus(rec.status);
+                        const parent = typeof rec.parent === 'string' && rec.parent.trim() ? rec.parent.trim() : undefined;
+                        const description = typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : undefined;
+                        const done = parseDonePair(rec.done);
+                        const note = typeof rec.note === 'string' && rec.note.trim() ? rec.note.trim() : undefined;
+                        const details = typeof rec.details === 'string' && rec.details.trim() ? rec.details.trim() : undefined;
+                        const taskCreatedAt = stamp(typeof rec.createdAt === 'number' ? rec.createdAt : undefined);
+                        const taskUpdatedAt = stamp(typeof rec.updatedAt === 'number' ? rec.updatedAt : undefined);
+                        const histKey = `${treeId}::${taskId}`;
+                        const hist = timelineTaskHistory.get(histKey);
+                        if (!hist) {
+                            const initial = {
+                                status,
+                                ...(note ? { note } : {}),
+                                ...(curEventIndex !== undefined ? { firstEventIndex: curEventIndex, lastEventIndex: curEventIndex } : {}),
+                                ...(timestamp ? { firstSeenAt: timestamp, lastUpdatedAt: timestamp } : {}),
+                                transitions: [status],
+                            };
+                            timelineTaskHistory.set(histKey, initial);
+                        }
+                        else if (hist.status !== status || hist.note !== note) {
+                            if (hist.status !== status) {
+                                hist.status = status;
+                                if (hist.transitions.at(-1) !== status)
+                                    hist.transitions.push(status);
+                            }
+                            if (note !== undefined)
+                                hist.note = note;
+                            if (curEventIndex !== undefined)
+                                hist.lastEventIndex = curEventIndex;
+                            if (timestamp)
+                                hist.lastUpdatedAt = timestamp;
+                        }
+                        const resolvedHist = timelineTaskHistory.get(histKey);
+                        tasks.push({
+                            id: taskId,
+                            ...(parent ? { parent } : {}),
+                            title: taskTitle,
+                            ...(description ? { description } : {}),
+                            status,
+                            ...(done ? { done } : {}),
+                            ...(note ? { note } : {}),
+                            ...(details ? { details } : {}),
+                            ...(taskCreatedAt ? { createdAt: taskCreatedAt } : {}),
+                            ...(taskUpdatedAt ? { updatedAt: taskUpdatedAt } : {}),
+                            ...(resolvedHist.firstEventIndex !== undefined ? { firstEventIndex: resolvedHist.firstEventIndex } : {}),
+                            ...(resolvedHist.lastEventIndex !== undefined ? { lastEventIndex: resolvedHist.lastEventIndex } : {}),
+                            ...(resolvedHist.firstSeenAt ? { firstSeenAt: resolvedHist.firstSeenAt } : {}),
+                            ...(resolvedHist.lastUpdatedAt ? { lastUpdatedAt: resolvedHist.lastUpdatedAt } : {}),
+                            transitions: [...resolvedHist.transitions],
+                        });
+                        nextStatuses.set(taskId, status);
+                    }
+                    if (tasks.length) {
+                        const stateKey = JSON.stringify(tasks.map((t) => [t.id, t.title, t.status, t.note ?? '']));
+                        if (stateKey !== prevTreeKeys.get(treeId)) {
+                            prevTreeKeys.set(treeId, stateKey);
+                            treeEvents.snapshots += 1;
+                            const prevStatuses = prevTreeStatuses.get(treeId) ?? new Map();
+                            for (const [taskId, status] of nextStatuses) {
+                                if (!prevStatuses.has(taskId)) {
+                                    treeEvents.created += 1;
+                                    if (CLOSED_TIMELINE_STATUS.has(status))
+                                        treeEvents.closed += 1;
+                                }
+                                else {
+                                    const oldStatus = prevStatuses.get(taskId);
+                                    if (oldStatus !== status) {
+                                        if (!CLOSED_TIMELINE_STATUS.has(oldStatus) && CLOSED_TIMELINE_STATUS.has(status)) {
+                                            treeEvents.closed += 1;
+                                        }
+                                        else {
+                                            treeEvents.updated += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            for (const [taskId, oldStatus] of prevStatuses) {
+                                if (!nextStatuses.has(taskId) && !CLOSED_TIMELINE_STATUS.has(oldStatus)) {
+                                    treeEvents.closed += 1;
+                                }
+                            }
+                            prevTreeStatuses.set(treeId, nextStatuses);
+                        }
+                        latestTreeId = treeId;
+                    }
+                    else if (!latestTreeId) {
+                        latestTreeId = treeId;
+                    }
+                    const existingTree = timelineTrees.get(treeId);
+                    const treeCreatedAt = existingTree?.createdAt
+                        ?? stamp(typeof rawTree.createdAt === 'number' ? rawTree.createdAt : undefined)
+                        ?? timestamp;
+                    timelineTrees.set(treeId, {
+                        id: treeId,
+                        title: treeTitle,
+                        ...(treeDescription ? { description: treeDescription } : {}),
+                        tasks,
+                        ...(treeCreatedAt ? { createdAt: treeCreatedAt } : {}),
+                        ...(timestamp ? { updatedAt: timestamp } : {}),
+                        ...(curEventIndex !== undefined ? { eventIndex: curEventIndex } : {}),
+                        ...(typeof line.seq === 'number' ? { seq: line.seq } : {}),
+                    });
+                    break;
+                }
+                case 'plugin:timeline/report': {
+                    const rawReport = data.report && typeof data.report === 'object' && !Array.isArray(data.report)
+                        ? data.report
+                        : undefined;
+                    if (!rawReport)
+                        break;
+                    const reportSource = typeof rawReport.source === 'string' ? rawReport.source.trim() : '';
+                    if (reportSource === 'no-activity')
+                        break;
+                    const rawSummary = rawReport.summary && typeof rawReport.summary === 'object' && !Array.isArray(rawReport.summary)
+                        ? rawReport.summary
+                        : undefined;
+                    const progress = cleanStringList(rawSummary?.progress);
+                    const uncertainties = cleanStringList(rawSummary?.uncertainties);
+                    const userActions = cleanStringList(rawSummary?.userActions);
+                    if (!progress.length && !uncertainties.length && !userActions.length)
+                        break;
+                    const reportId = typeof rawReport.id === 'string' && rawReport.id.trim()
+                        ? rawReport.id.trim()
+                        : `report-${line.seq ?? timelineReports.size + 1}`;
+                    const level = typeof rawReport.level === 'number' && Number.isFinite(rawReport.level) ? rawReport.level : 0;
+                    const start = stamp(typeof rawReport.start === 'number' ? rawReport.start : undefined);
+                    const end = stamp(typeof rawReport.end === 'number' ? rawReport.end : undefined);
+                    const children = cleanStringList(rawReport.children);
+                    const reportCreatedAt = stamp(typeof rawReport.createdAt === 'number' ? rawReport.createdAt : undefined) ?? timestamp;
+                    const curEventIndex = turns.length ? turns.length - 1 : undefined;
+                    timelineReports.set(reportId, {
+                        id: reportId,
+                        level,
+                        ...(start ? { start } : {}),
+                        ...(end ? { end } : {}),
+                        children,
+                        source: reportSource || 'model',
+                        ...(typeof rawReport.toolCount === 'number' && Number.isFinite(rawReport.toolCount) ? { toolCount: rawReport.toolCount } : {}),
+                        ...(typeof rawReport.covered === 'number' && Number.isFinite(rawReport.covered) ? { covered: rawReport.covered } : {}),
+                        ...(typeof rawReport.contextSeq === 'number' && Number.isFinite(rawReport.contextSeq) ? { contextSeq: rawReport.contextSeq } : {}),
+                        ...(typeof rawReport.workMs === 'number' && Number.isFinite(rawReport.workMs) ? { workMs: rawReport.workMs } : {}),
+                        summary: { progress, uncertainties, userActions },
+                        ...(reportCreatedAt ? { createdAt: reportCreatedAt } : {}),
+                        ...(curEventIndex !== undefined ? { eventIndex: curEventIndex } : {}),
+                        ...(typeof line.seq === 'number' ? { seq: line.seq } : {}),
+                    });
+                    break;
+                }
                 case 'approval/asked':
                     count('approvals');
                     break;
@@ -544,6 +751,32 @@ export const dshAdapter = {
                     break;
             }
         }
+        const trees = [...timelineTrees.values()];
+        const reports = [...timelineReports.values()];
+        const activeTimelineTree = (latestTreeId ? timelineTrees.get(latestTreeId) : undefined)
+            ?? [...trees].reverse().find((tree) => tree.tasks.length > 0);
+        const hasTimelineTasks = Boolean(activeTimelineTree && activeTimelineTree.tasks.length > 0);
+        const timeline = trees.length || reports.length
+            ? {
+                source: 'dsh:timeline',
+                trees,
+                reports,
+                ...(latestTreeId ? { latestTreeId } : {}),
+                ...(treeEvents.snapshots > 0 ? { treeEvents } : {}),
+            }
+            : undefined;
+        const effectiveSteps = hasTimelineTasks
+            ? {
+                items: activeTimelineTree.tasks.map((task) => ({
+                    title: task.title,
+                    status: task.status,
+                    ...(task.note ? { note: task.note } : {}),
+                })),
+                source: 'timeline/tree',
+                ...(activeTimelineTree.eventIndex !== undefined ? { eventIndex: activeTimelineTree.eventIndex } : {}),
+                ...(activeTimelineTree.updatedAt ? { timestamp: activeTimelineTree.updatedAt } : {}),
+            }
+            : latestSteps;
         return {
             ref: {
                 id: candidate.id,
@@ -561,8 +794,9 @@ export const dshAdapter = {
             artifacts: [],
             stats: {
                 ...stats,
-                ...(latestSteps ? { steps: latestSteps } : {}),
-                ...(stepSnapshots.length ? { stepSnapshots } : {}),
+                ...(effectiveSteps ? { steps: effectiveSteps } : {}),
+                ...(!hasTimelineTasks && stepSnapshots.length ? { stepSnapshots } : {}),
+                ...(timeline ? { timeline } : {}),
                 ...(tokens.input || tokens.output
                     ? {
                         tokens: {

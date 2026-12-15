@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   resolveSession,
+  loadSession,
   retrieveSessions,
   buildOverview,
+  buildSessionTrajectory,
   readTurnDirectory,
   readTurns,
   readOriginalRecords,
@@ -136,6 +138,73 @@ export function apply(ctx: any) {
           workspace: normalized.ref.workspace,
           markdown: overview.markdown,
           stats: overview.stats,
+        };
+      },
+    }));
+
+    // session_trajectory — compact handoff / brief / full trajectory view (includes DSH Timeline)
+    ctx.effect(() => ctx.tools.register({
+      name: 'session_trajectory',
+      description: 'Read a compact, redacted trajectory of a past session for handoff or review (goal, DSH Timeline reports & task trees or legacy todo trajectory, delegations, messages, commits, key turns, deliverables, pitfalls). Defaults to view="handoff" (~8k chars).',
+      parameters: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: 'Session ID, session-<uuid>, or unique 6+ char prefix' },
+          view: { type: 'string', enum: ['handoff', 'brief', 'full'], description: 'Detail preset: handoff (default, ~8k chars), brief (24k), or full (120k)' },
+          maxChars: { type: 'number', description: 'Optional maximum markdown character budget' },
+          maxTurns: { type: 'number', description: 'Optional maximum turns retained before sampling' },
+          redact: { type: 'boolean', description: 'Redact credential patterns (default true)' },
+        },
+        required: ['sessionId'],
+      },
+      output: {
+        schema: { type: 'object' },
+        render: (_args: any, value: any) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
+      },
+      async execute(args: any) {
+        const session = await loadSession(args.sessionId, { useIndex: true });
+        const view = args.view === 'brief' || args.view === 'full' ? args.view : 'handoff';
+        const trajectory = buildSessionTrajectory(session, {
+          view,
+          ...(typeof args.maxChars === 'number' && args.maxChars > 0 ? { maxChars: Math.floor(args.maxChars) } : {}),
+          ...(typeof args.maxTurns === 'number' && args.maxTurns > 0 ? { maxTurns: Math.floor(args.maxTurns) } : {}),
+          ...(typeof args.redact === 'boolean' ? { redact: args.redact } : {}),
+        });
+        return {
+          id: trajectory.session.id,
+          provider: trajectory.session.provider,
+          title: trajectory.session.title,
+          workspace: trajectory.session.workspace,
+          view: trajectory.view,
+          redacted: trajectory.redacted,
+          redactionCount: trajectory.redactionCount,
+          stats: trajectory.stats,
+          ...(trajectory.steps ? { steps: trajectory.steps } : {}),
+          ...(trajectory.todos
+            ? {
+                todosSummary: {
+                  ...(trajectory.todos.source ? { source: trajectory.todos.source } : {}),
+                  total: trajectory.todos.total,
+                  counts: trajectory.todos.counts,
+                  events: trajectory.todos.events,
+                },
+              }
+            : {}),
+          ...(trajectory.timeline
+            ? {
+                timelineSummary: {
+                  trees: trajectory.timeline.trees.length,
+                  reports: trajectory.timeline.reports.length,
+                  effectiveReports: trajectory.timeline.effectiveReports?.length ?? 0,
+                  ...(trajectory.timeline.latestReportSeq !== undefined ? { latestReportSeq: trajectory.timeline.latestReportSeq } : {}),
+                  ...(trajectory.timeline.tailTurnsAfterReport ? { tailTurnsAfterReport: trajectory.timeline.tailTurnsAfterReport } : {}),
+                },
+              }
+            : {}),
+          truncated: trajectory.truncated,
+          charBudget: trajectory.charBudget,
+          charCount: trajectory.charCount,
+          markdown: trajectory.markdown,
         };
       },
     }));

@@ -10,8 +10,13 @@ export type {
   SessionMessageRecord,
   SessionOverview,
   SessionStats,
+  SessionTimeline,
   StepItem,
   StepSnapshot,
+  TimelineReport,
+  TimelineReportSummary,
+  TimelineTask,
+  TimelineTree,
   TodoHistoryItem,
   TodoTrajectory,
   TokenUsage,
@@ -74,6 +79,7 @@ export {
   jobCounts,
   jobLedger,
   messageLedger,
+  sessionTimeline,
   todoTrajectory,
 } from './ledger.js';
 export {

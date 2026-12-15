@@ -1,4 +1,4 @@
-import type { AgentProvider, DelegationRecord, GitCommit, NormalizedSession, SessionMessageRecord, StepSnapshot, TodoTrajectory, TurnStatus } from './types.js';
+import type { AgentProvider, DelegationRecord, GitCommit, NormalizedSession, SessionMessageRecord, SessionTimeline, StepSnapshot, TodoTrajectory, TurnStatus } from './types.js';
 export interface SessionTrajectoryTurn {
     no: number;
     timestamp?: string;
@@ -37,6 +37,7 @@ export interface SessionTrajectory {
     goal: string;
     steps?: StepSnapshot;
     todos?: TodoTrajectory;
+    timeline?: SessionTimeline;
     delegations?: DelegationRecord[];
     messages?: SessionMessageRecord[];
     commits?: GitCommit[];

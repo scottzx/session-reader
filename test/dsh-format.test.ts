@@ -458,3 +458,193 @@ test('session- prefix resolves across resolver, index findSessionRow, reader, se
   await assert.rejects(() => resolveSession('session-abcd1234'), /ambiguous session ID/);
   assert.throws(() => findSessionRow(db, 'session-abcd1234'), /ambiguous session ID/);
 }));
+
+test('DSH official Timeline parses trees and rollup reports, replaces legacy todo, detects tail gap, and round-trips through the index', (t) => fixture(t, async (dir) => {
+  const home = path.resolve(dir, '../../../..');
+  const sid = '11112222-3333-4444-8555-666677778888';
+  const sDir = path.join(home, '.dsh', 'sessions', 'proj', `session-${sid}`);
+  await fs.mkdir(sDir, { recursive: true });
+  await fs.writeFile(path.join(sDir, 'session.v4.jsonl'), [
+    JSON.stringify({ type: 'session', version: 4, id: `session-${sid}`, cwd: home, createdAt: 1_797_300_000_000 }),
+    JSON.stringify({ type: 'session/title', seq: 1, time: 1_797_300_000_100, data: { title: 'Timeline integration session' } }),
+    JSON.stringify({ type: 'turn/start', seq: 2, time: 1_797_300_000_200, data: { turn: 1 } }),
+    JSON.stringify({ type: 'user/message', seq: 3, time: 1_797_300_000_300, data: { id: 'u1', content: [{ type: 'text', text: 'Ship timeline integration phase 1' }], source: { kind: 'user' } } }),
+    // Legacy todo/write present earlier — must be superseded once plugin:timeline/tree appears.
+    JSON.stringify({ type: 'todo/write', seq: 4, time: 1_797_300_000_400, data: { todos: [{ content: 'Legacy todo item should be ignored', status: 'pending' }] } }),
+    // Empty tree start event followed by populated tasks and completion updates.
+    JSON.stringify({
+      type: 'plugin:timeline/tree', seq: 5, time: 1_797_300_001_000, ignorable: true,
+      data: { version: 1, sessionId: `session-${sid}`, tree: { id: 'tree-1', title: 'Phase 1', description: 'Parse timeline', tasks: [], createdAt: 1_797_300_001_000 } },
+    }),
+    JSON.stringify({
+      type: 'plugin:timeline/tree', seq: 6, time: 1_797_300_002_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        tree: {
+          id: 'tree-1', title: 'Phase 1', description: 'Parse timeline', createdAt: 1_797_300_001_000,
+          tasks: [
+            { id: 't1', parent: null, title: 'Parse timeline events', status: 'in_progress', done: [0, 1], note: '' },
+            { id: 't2', parent: null, title: 'Render handoff view', status: 'pending', done: [0, 1], note: '' },
+          ],
+        },
+      },
+    }),
+    JSON.stringify({ type: 'assistant/message', seq: 7, time: 1_797_300_003_000, data: { turn: 1, step: 1, message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'Parsed tree and reports.' }] } } }),
+    JSON.stringify({
+      type: 'plugin:timeline/tree', seq: 8, time: 1_797_300_004_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        tree: {
+          id: 'tree-1', title: 'Phase 1', description: 'Parse timeline', createdAt: 1_797_300_001_000,
+          tasks: [
+            { id: 't1', parent: null, title: 'Parse timeline events', status: 'completed', done: [1, 1], note: 'Added tree + report handlers in dsh.ts' },
+            { id: 't2', parent: null, title: 'Render handoff view', status: 'done', done: [1, 1], note: 'Integrated into overview and trajectory' },
+          ],
+        },
+      },
+    }),
+    // Level 0 reports (one model, one no-activity idle noise) + Level 1 rollup covering r0-1 + uncovered newer r0-2.
+    JSON.stringify({
+      type: 'plugin:timeline/report', seq: 9, time: 1_797_300_100_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        report: {
+          id: 'r0-1', level: 0, start: 1_797_300_000_000, end: 1_797_300_090_000, children: [], source: 'model',
+          toolCount: 10, covered: 10, contextSeq: 8,
+          summary: { progress: ['Early L0 progress (covered by L1).'], uncertainties: [], userActions: [] },
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'plugin:timeline/report', seq: 10, time: 1_797_300_200_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        report: {
+          id: 'r0-idle', level: 0, start: 1_797_300_090_000, end: 1_797_300_190_000, children: [], source: 'no-activity',
+          toolCount: 0, covered: 0, contextSeq: 8,
+          summary: { progress: ['无活动。'], uncertainties: [], userActions: [] },
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'plugin:timeline/report', seq: 11, time: 1_797_300_300_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        report: {
+          id: 'r1-1', level: 1, start: 1_797_300_000_000, end: 1_797_300_290_000, children: ['r0-1', 'r0-idle'], source: 'model',
+          toolCount: 10, covered: 10, contextSeq: 8,
+          summary: {
+            progress: ['Phase 1 parsing and overview rendering completed.'],
+            uncertainties: ['Need to verify packaged install.'],
+            userActions: ['Confirm Phase 2 semantic indexing scope.'],
+          },
+        },
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 12, time: 1_797_300_305_000, data: { turn: 1, reason: { kind: 'completed' } } }),
+    // Turn 2 starts a second tree and happens AFTER latest report contextSeq (last-mile gap!).
+    JSON.stringify({ type: 'turn/start', seq: 13, time: 1_797_300_400_000, data: { turn: 2 } }),
+    JSON.stringify({ type: 'user/message', seq: 14, time: 1_797_300_401_000, data: { id: 'u2', content: [{ type: 'text', text: 'Run final verification and package test' }], source: { kind: 'user' } } }),
+    JSON.stringify({
+      type: 'plugin:timeline/tree', seq: 15, time: 1_797_300_402_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        tree: {
+          id: 'tree-2', title: 'Phase 1 Verification', createdAt: 1_797_300_402_000,
+          tasks: [
+            { id: 'v1', parent: null, title: 'Run npm run test:package', status: 'in_progress', done: [0, 1], note: 'Running now' },
+          ],
+        },
+      },
+    }),
+    JSON.stringify({ type: 'assistant/message', seq: 16, time: 1_797_300_403_000, data: { turn: 2, step: 1, message: { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'Verification in progress.' }] } } }),
+    JSON.stringify({
+      type: 'plugin:timeline/report', seq: 17, time: 1_797_300_410_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        report: {
+          id: 'r0-2', level: 0, start: 1_797_300_390_000, end: 1_797_300_405_000, children: [], source: 'model',
+          toolCount: 3, covered: 3, contextSeq: 15,
+          summary: { progress: ['Started Phase 1 verification tree.'], uncertainties: [], userActions: [] },
+        },
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 18, time: 1_797_300_420_000, data: { turn: 2, reason: { kind: 'completed' } } }),
+    // Turn 3 occurs after r0-2's contextSeq=15 — must be flagged as last-mile gap.
+    JSON.stringify({ type: 'turn/start', seq: 19, time: 1_797_300_500_000, data: { turn: 3 } }),
+    JSON.stringify({ type: 'user/message', seq: 20, time: 1_797_300_501_000, data: { id: 'u3', content: [{ type: 'text', text: 'One more quick fix after report' }], source: { kind: 'user' } } }),
+    JSON.stringify({ type: 'assistant/message', seq: 21, time: 1_797_300_502_000, data: { turn: 3, step: 1, message: { id: 'a3', role: 'assistant', content: [{ type: 'text', text: 'Applied last-mile fix.' }] } } }),
+    JSON.stringify({ type: 'turn/end', seq: 22, time: 1_797_300_503_000, data: { turn: 3, reason: { kind: 'completed' } } }),
+  ].join('\n') + '\n');
+
+  const raw = await loadSession(`session-${sid}`, { useIndex: false });
+  const indexed = await loadSession(`session-${sid}`, { useIndex: true });
+
+  for (const [label, session] of [['raw', raw], ['indexed', indexed]] as const) {
+    const overview = buildOverview(session);
+    assert.equal(overview.steps?.source, 'timeline/tree', `${label}: steps must come from timeline/tree`);
+    assert.deepEqual(
+      overview.steps?.items.map((item) => [item.title, item.status, item.note]),
+      [['Run npm run test:package', 'in_progress', 'Running now']],
+      `${label}: latest steps reflect latest updated tree`,
+    );
+    assert.equal(overview.todos?.source, 'timeline/tree', `${label}: todos must project from timeline/tree`);
+    assert.equal(overview.todos?.total, 3, `${label}: all tasks across both trees without legacy todo`);
+    assert.ok(!overview.todos?.items.some((item) => item.title.includes('Legacy todo')), `${label}: legacy todo must not mix in`);
+    assert.deepEqual(overview.todos?.counts, { done: 2, in_progress: 1, pending: 0, skipped: 0, failed: 0, other: 0 });
+    assert.deepEqual(overview.todos?.events, { snapshots: 3, created: 3, updated: 0, closed: 2 });
+    assert.equal(overview.todos?.items[0]!.note, 'Added tree + report handlers in dsh.ts');
+    assert.equal(overview.todos?.items[0]!.inLatest, false);
+    assert.equal(overview.todos?.items[2]!.inLatest, true);
+
+    assert.equal(overview.timeline?.trees.length, 2);
+    assert.equal(overview.timeline?.reports.length, 3, 'no-activity report filtered out');
+    assert.deepEqual(
+      overview.timeline?.effectiveReports?.map((r) => r.id),
+      ['r1-1', 'r0-2'],
+      `${label}: L1 rollup replaces covered L0 child while keeping uncovered newer L0`,
+    );
+    assert.equal(overview.timeline?.latestReportSeq, 15);
+    assert.equal(overview.timeline?.tailTurnsAfterReport, 2, 'turn 2 seq:16 and turn 3 seq:20-21 follow contextSeq:15');
+
+    assert.match(overview.markdown, /## 时间轴报告（DSH 原生摘要/);
+    assert.match(overview.markdown, /Phase 1 parsing and overview rendering completed/);
+    assert.match(overview.markdown, /末次时间轴报告截止 `seq:15`/);
+    assert.match(overview.markdown, /## 任务时间轴（timeline\/tree/);
+    assert.match(overview.markdown, /Added tree \+ report handlers in dsh\.ts/);
+    assert.ok(!overview.markdown.includes('## 待办轨迹'), 'must not duplicate legacy todo section when timeline trees render');
+    assert.ok(!overview.markdown.includes('Early L0 progress'), 'covered L0 child must not duplicate L1 rollup');
+  }
+}));
+
+test('DSH session with timeline reports but no task tree still falls back to legacy todo/write', (t) => fixture(t, async (dir) => {
+  const home = path.resolve(dir, '../../../..');
+  const sid = '22223333-4444-4555-8666-777788889999';
+  const sDir = path.join(home, '.dsh', 'sessions', 'proj', `session-${sid}`);
+  await fs.mkdir(sDir, { recursive: true });
+  await fs.writeFile(path.join(sDir, 'session.v4.jsonl'), [
+    JSON.stringify({ type: 'session', version: 4, id: `session-${sid}`, cwd: home }),
+    JSON.stringify({ type: 'user/message', seq: 1, time: 1_797_300_000_000, data: { id: 'u1', content: [{ type: 'text', text: 'Check report-only fallback' }], source: { kind: 'user' } } }),
+    JSON.stringify({ type: 'todo/write', seq: 2, time: 1_797_300_001_000, data: { todos: [{ content: 'Fallback todo item', status: 'in_progress' }] } }),
+    JSON.stringify({
+      type: 'plugin:timeline/report', seq: 3, time: 1_797_300_005_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${sid}`,
+        report: {
+          id: 'r0-only', level: 0, start: 1_797_300_000_000, end: 1_797_300_004_000, children: [], source: 'model',
+          contextSeq: 2,
+          summary: { progress: ['Report present without task tree.'], uncertainties: [], userActions: [] },
+        },
+      },
+    }),
+  ].join('\n') + '\n');
+
+  const session = await loadSession(`session-${sid}`, { useIndex: false });
+  const overview = buildOverview(session);
+  assert.equal(overview.steps?.source, 'todo/write');
+  assert.equal(overview.todos?.total, 1);
+  assert.equal(overview.todos?.items[0]!.title, 'Fallback todo item');
+  assert.equal(overview.timeline?.effectiveReports?.length, 1);
+  assert.match(overview.markdown, /## 时间轴报告/);
+  assert.match(overview.markdown, /## 待办轨迹/);
+}));

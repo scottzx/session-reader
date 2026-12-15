@@ -81,9 +81,9 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
         stats: { type: 'object' },
         steps: {
           type: 'object',
-          description: 'Latest checklist/todo snapshot (`update_steps` or `todo/write`), when present.',
+          description: 'Latest checklist/todo snapshot (`timeline/tree`, `update_steps`, or `todo/write`), when present.',
           properties: {
-            source: { type: 'string', enum: ['update_steps', 'todo/write'] },
+            source: { type: 'string', enum: ['timeline/tree', 'update_steps', 'todo/write'] },
             turn: { type: 'integer', minimum: 1 },
             eventIndex: { type: 'integer', minimum: 0 },
             timestamp: { type: 'string' },
@@ -94,6 +94,7 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
                 properties: {
                   title: { type: 'string' },
                   status: { type: 'string' },
+                  note: { type: 'string' },
                 },
                 required: ['title', 'status'],
               },
@@ -103,14 +104,32 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
         },
         todos: {
           type: 'object',
-          description: 'Session-wide deduplicated todo milestone trajectory (totals, status breakdown, lifecycle counts, and per-item history).',
+          description: 'Session-wide deduplicated todo milestone trajectory (projected from DSH Timeline trees when present, otherwise legacy todo/step snapshots).',
           properties: {
+            source: { type: 'string', enum: ['timeline/tree', 'todo'] },
             total: { type: 'integer', minimum: 0 },
             counts: { type: 'object' },
             events: { type: 'object' },
             items: { type: 'array', items: { type: 'object' } },
           },
           required: ['total', 'counts', 'events', 'items'],
+        },
+        timeline: {
+          type: 'object',
+          description: 'Provider-native timeline (DSH `plugin:timeline/tree` task trees and `plugin:timeline/report` periodic/rollup summaries with `effectiveReports` and last-mile gap counts).',
+          properties: {
+            source: { type: 'string', enum: ['dsh:timeline'] },
+            trees: { type: 'array', items: { type: 'object' } },
+            reports: { type: 'array', items: { type: 'object' } },
+            effectiveReports: { type: 'array', items: { type: 'object' } },
+            latestReportSeq: { type: 'integer' },
+            tailEventsAfterReport: { type: 'integer' },
+            tailTurnsAfterReport: { type: 'integer' },
+          },
+        },
+        timelineSummary: {
+          type: 'object',
+          description: 'Compact timeline counters included when format="markdown".',
         },
         delegations: {
           type: 'array',
@@ -251,7 +270,7 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
     },
   },
   'sessions.trajectory': {
-    description: 'Read a deterministic, redacted, character-bounded session trajectory (goal, todo milestone trajectory, delegations, cross-session messages, commits, turns, deliverables, pitfalls). Supports view="handoff" (compact ~8k chars, turn 1 + tail 4 turns), "brief" (default 24k), or "full" (120k for distillation). Over DreamMate POST /invoke, defaults to format="markdown".',
+    description: 'Read a deterministic, redacted, character-bounded session trajectory (goal, DSH Timeline reports & task trees or legacy todo milestone trajectory, delegations, cross-session messages, commits, turns, deliverables, pitfalls). Supports view="handoff" (compact ~8k chars, turn 1 + tail 4 turns), "brief" (default 24k), or "full" (120k for distillation). Over DreamMate POST /invoke, defaults to format="markdown".',
     parameters: {
       type: 'object',
       properties: {
@@ -286,6 +305,8 @@ export const SESSION_METHODS: Record<string, MethodDescriptor> = {
         goal: { type: 'string' },
         steps: { type: 'object' },
         todos: { type: 'object' },
+        timeline: { type: 'object' },
+        timelineSummary: { type: 'object' },
         delegations: { type: 'array', items: { type: 'object' } },
         messages: { type: 'array', items: { type: 'object' } },
         commits: { type: 'array', items: { type: 'object' } },

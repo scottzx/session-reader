@@ -151,7 +151,27 @@ async function route(ctx) {
                     session: trajectory.session,
                     stats: trajectory.stats,
                     ...(trajectory.steps ? { steps: trajectory.steps } : {}),
-                    ...(trajectory.todos ? { todosSummary: { total: trajectory.todos.total, counts: trajectory.todos.counts, events: trajectory.todos.events } } : {}),
+                    ...(trajectory.todos
+                        ? {
+                            todosSummary: {
+                                ...(trajectory.todos.source ? { source: trajectory.todos.source } : {}),
+                                total: trajectory.todos.total,
+                                counts: trajectory.todos.counts,
+                                events: trajectory.todos.events,
+                            },
+                        }
+                        : {}),
+                    ...(trajectory.timeline
+                        ? {
+                            timelineSummary: {
+                                trees: trajectory.timeline.trees.length,
+                                reports: trajectory.timeline.reports.length,
+                                effectiveReports: trajectory.timeline.effectiveReports?.length ?? 0,
+                                ...(trajectory.timeline.latestReportSeq !== undefined ? { latestReportSeq: trajectory.timeline.latestReportSeq } : {}),
+                                ...(trajectory.timeline.tailTurnsAfterReport ? { tailTurnsAfterReport: trajectory.timeline.tailTurnsAfterReport } : {}),
+                            },
+                        }
+                        : {}),
                     truncated: trajectory.truncated,
                     charBudget: trajectory.charBudget,
                     charCount: trajectory.charCount,
@@ -210,7 +230,27 @@ async function route(ctx) {
                         ...(overview.stats.tokens ? { tokens: overview.stats.tokens } : {}),
                     },
                     ...(overview.steps ? { steps: overview.steps } : {}),
-                    ...(overview.todos ? { todosSummary: { total: overview.todos.total, counts: overview.todos.counts, events: overview.todos.events } } : {}),
+                    ...(overview.todos
+                        ? {
+                            todosSummary: {
+                                ...(overview.todos.source ? { source: overview.todos.source } : {}),
+                                total: overview.todos.total,
+                                counts: overview.todos.counts,
+                                events: overview.todos.events,
+                            },
+                        }
+                        : {}),
+                    ...(overview.timeline
+                        ? {
+                            timelineSummary: {
+                                trees: overview.timeline.trees.length,
+                                reports: overview.timeline.reports.length,
+                                effectiveReports: overview.timeline.effectiveReports?.length ?? 0,
+                                ...(overview.timeline.latestReportSeq !== undefined ? { latestReportSeq: overview.timeline.latestReportSeq } : {}),
+                                ...(overview.timeline.tailTurnsAfterReport ? { tailTurnsAfterReport: overview.timeline.tailTurnsAfterReport } : {}),
+                            },
+                        }
+                        : {}),
                     markdown: overview.markdown,
                 },
             };

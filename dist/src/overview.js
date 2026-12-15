@@ -3,7 +3,7 @@ import { clip, oneLine } from './util/text.js';
 import { analyzableCommand, fileWrites } from './writes.js';
 import { summarizeTurns } from './turns.js';
 import { classifyUserTurn } from './classify.js';
-import { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, todoTrajectory } from './ledger.js';
+import { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, sessionTimeline, todoTrajectory } from './ledger.js';
 const ABS_PATH = /(?:\/[\w.\-一-鿿]+){2,}/g;
 const SSH_HOST = /\b(?:ssh|scp|rsync)\b[^\n;|]*?\b[\w.-]+@((?:\d{1,3}(?:\.\d{1,3}){3})|(?:[\w-]+(?:\.[\w-]+)+))/g;
 const NOISE_DIR = /^\/(?:usr|bin|sbin|etc|proc|sys|dev|opt\/homebrew|Library|System)(?:\/|$)/;
@@ -177,7 +177,7 @@ function formatCount(value) {
 }
 function render(overview, session, summaries) {
     const workspace = session.ref.workspace;
-    const { session: ref, stats, goal, corrections, nudges, pastes, anchors, pitfalls, todos, delegations, messages } = overview;
+    const { session: ref, stats, goal, corrections, nudges, pastes, anchors, pitfalls, todos, timeline, delegations, messages } = overview;
     const files = overview.writes;
     const final = finalState(session, summaries);
     const byGroup = (group) => files.filter((file) => file.group === group);
@@ -220,7 +220,7 @@ function render(overview, session, summaries) {
                 ].join(' · ');
                 return [
                     `- 末轮进度清单（${meta}）：`,
-                    ...steps.items.map((item) => `  - [${item.status}] ${oneLine(item.title, 140)}`),
+                    ...steps.items.map((item) => `  - [${item.status}] ${oneLine(item.title, 140)}${item.note ? ` — ${oneLine(item.note, 120)}` : ''}`),
                 ];
             })()
             : []),
@@ -253,6 +253,32 @@ function render(overview, session, summaries) {
         goal || '（未能识别）',
         '',
     ];
+    if (timeline?.effectiveReports?.length) {
+        const reports = timeline.effectiveReports.slice(-6);
+        const omitted = timeline.effectiveReports.length - reports.length;
+        lines.push(`## 时间轴报告（DSH 原生摘要 · ${timeline.effectiveReports.length} 段有效汇总）`, '', ...(omitted > 0 ? [`- …更早 ${omitted} 段报告已折叠（--json 查看全部）`] : []));
+        for (const report of reports) {
+            const span = report.start || report.end
+                ? `${report.start?.slice(11, 19) ?? '?'} → ${report.end?.slice(11, 19) ?? '?'}`
+                : '';
+            const meta = [
+                `L${report.level}`,
+                ...(span ? [span] : []),
+                ...(report.contextSeq !== undefined ? [`seq:${report.contextSeq}`] : []),
+            ].join(' · ');
+            lines.push(`### ${meta}`);
+            for (const item of report.summary.progress)
+                lines.push(`- 进展：${oneLine(item, 240)}`);
+            for (const item of report.summary.uncertainties)
+                lines.push(`- 未决：${oneLine(item, 240)}`);
+            for (const item of report.summary.userActions)
+                lines.push(`- 待确认：${oneLine(item, 240)}`);
+            lines.push('');
+        }
+        if (timeline.tailTurnsAfterReport && timeline.latestReportSeq !== undefined) {
+            lines.push(`> 末次时间轴报告截止 \`seq:${timeline.latestReportSeq}\`；其后仍有 ${timeline.tailTurnsAfterReport} 轮新活动（${timeline.tailEventsAfterReport ?? 0} 事件），请结合下方末态与轮次。`, '');
+        }
+    }
     if (corrections.length) {
         const shown = corrections.slice(-15);
         const offset = corrections.length - shown.length;
@@ -279,11 +305,6 @@ function render(overview, session, summaries) {
     }
     if (todos?.items.length) {
         const { total, counts, events, items } = todos;
-        const activeItems = items.filter((item) => item.inLatest || item.status === 'in_progress' || item.status === 'pending' || item.status === 'failed');
-        const doneEarlier = items.filter((item) => !activeItems.includes(item));
-        const maxDoneShown = 20;
-        const shownDone = doneEarlier.slice(-maxDoneShown);
-        const omittedDone = doneEarlier.length - shownDone.length;
         const fmtSpan = (item) => {
             if (item.firstTurn && item.lastTurn && item.firstTurn !== item.lastTurn)
                 return `　\`T${item.firstTurn}→T${item.lastTurn}\``;
@@ -299,7 +320,30 @@ function render(overview, session, summaries) {
             ...(counts.skipped ? [`跳过 ${counts.skipped}`] : []),
             ...(counts.failed ? [`失败 ${counts.failed}`] : []),
         ];
-        lines.push(`## 待办轨迹（${countParts.join(' · ')}｜过程：新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '', ...(omittedDone > 0 ? [`- …更早已完成 ${omittedDone} 项（--json 查看全部 ${total} 项）`] : []), ...shownDone.map((item) => `- [${item.status}] ${oneLine(item.title, 140)}${fmtSpan(item)}`), ...activeItems.map((item) => `- [${item.status}] ${oneLine(item.title, 140)}${fmtSpan(item)}${item.inLatest ? '（当前）' : ''}`), '');
+        if (todos.source === 'timeline/tree' && timeline?.trees.length) {
+            lines.push(`## 任务时间轴（timeline/tree · ${countParts.join(' · ')}｜过程：新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '');
+            const activeTrees = timeline.trees.filter((tree) => tree.tasks.length > 0);
+            for (const tree of activeTrees) {
+                const treeItems = items.filter((item) => item.treeId === tree.id);
+                const doneCount = treeItems.filter((item) => item.status === 'done').length;
+                const isCurrent = tree.id === (timeline.latestTreeId ?? activeTrees.at(-1)?.id);
+                lines.push(`### ${oneLine(tree.title, 120)}（${doneCount}/${treeItems.length} 完成${isCurrent ? ' · 当前' : ''}）`);
+                if (tree.description)
+                    lines.push(`> ${oneLine(tree.description, 200)}`);
+                for (const item of treeItems) {
+                    lines.push(`- [${item.status}] ${oneLine(item.title, 140)}${item.note ? ` — ${oneLine(item.note, 180)}` : ''}${fmtSpan(item)}`);
+                }
+                lines.push('');
+            }
+        }
+        else {
+            const activeItems = items.filter((item) => item.inLatest || item.status === 'in_progress' || item.status === 'pending' || item.status === 'failed');
+            const doneEarlier = items.filter((item) => !activeItems.includes(item));
+            const maxDoneShown = 20;
+            const shownDone = doneEarlier.slice(-maxDoneShown);
+            const omittedDone = doneEarlier.length - shownDone.length;
+            lines.push(`## 待办轨迹（${countParts.join(' · ')}｜过程：新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '', ...(omittedDone > 0 ? [`- …更早已完成 ${omittedDone} 项（--json 查看全部 ${total} 项）`] : []), ...shownDone.map((item) => `- [${item.status}] ${oneLine(item.title, 140)}${fmtSpan(item)}`), ...activeItems.map((item) => `- [${item.status}] ${oneLine(item.title, 140)}${fmtSpan(item)}${item.inLatest ? '（当前）' : ''}`), '');
+        }
     }
     if (delegations?.length) {
         const shown = delegations.slice(-15);
@@ -381,6 +425,7 @@ export function buildOverview(session) {
             ...(turn !== undefined ? { turn } : {}),
         };
     }
+    const timeline = sessionTimeline(session, summaries);
     const todos = todoTrajectory(session);
     const delegations = delegationLedger(session);
     const messages = messageLedger(session);
@@ -396,6 +441,7 @@ export function buildOverview(session) {
         pitfalls: collectPitfalls(session.turns),
         ...(steps ? { steps } : {}),
         ...(todos ? { todos } : {}),
+        ...(timeline ? { timeline } : {}),
         ...(delegations.length ? { delegations } : {}),
         ...(messages.length ? { messages } : {}),
         lastWord: clip(lastAssistant?.text, 800),

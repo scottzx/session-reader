@@ -25,6 +25,7 @@ test('all DSH tools expose object JSON Schemas with required argument names', as
   const requiredArguments = {
     history_search: 'query',
     session_overview: 'sessionId',
+    session_trajectory: 'sessionId',
     session_turns: 'sessionId',
     session_turn_detail: 'sessionId',
     session_open_in_dsh: 'sessionId',

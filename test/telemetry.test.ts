@@ -520,3 +520,51 @@ test('session-registry POST /invoke supports read-only DreamMate methods, sessio
   assert.ok(manifest.services[0]!.methods?.['sessions.metadata']);
   assert.ok(manifest.services[0]!.methods?.['sessions.trajectory']);
 });
+
+test('readSessionTurns tracks todo lifecycle counts from DSH plugin:timeline/tree with zero content leakage', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'session-reader-telemetry-timeline-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const id = '99990000-1111-4222-8333-444455556666';
+  const sDir = path.join(dir, 'proj', `session-${id}`);
+  await fs.mkdir(sDir, { recursive: true });
+  await fs.writeFile(path.join(sDir, 'session.v4.jsonl'), [
+    JSON.stringify({ type: 'session', version: 4, id: `session-${id}`, cwd: '/tmp/proj' }),
+    JSON.stringify({ type: 'turn/start', seq: 1, time: 1_797_300_000_000, data: { turn: 1 } }),
+    JSON.stringify({
+      type: 'plugin:timeline/tree', seq: 2, time: 1_797_300_001_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${id}`,
+        tree: {
+          id: 'tree-a', title: 'Secret Tree Name',
+          tasks: [
+            { id: 'a1', title: 'Secret Task One', status: 'in_progress', note: 'Private note 1' },
+            { id: 'a2', title: 'Secret Task Two', status: 'pending', note: '' },
+          ],
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'plugin:timeline/tree', seq: 3, time: 1_797_300_002_000, ignorable: true,
+      data: {
+        version: 1, sessionId: `session-${id}`,
+        tree: {
+          id: 'tree-a', title: 'Secret Tree Name',
+          tasks: [
+            { id: 'a1', title: 'Secret Task One', status: 'done', note: 'Finished private note' },
+            { id: 'a2', title: 'Secret Task Two', status: 'in_progress', note: '' },
+          ],
+        },
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 4, time: 1_797_300_003_000, data: { turn: 1, reason: { kind: 'completed' } } }),
+  ].join('\n') + '\n');
+
+  const res = await readSessionTurns(`session-${id}`, { sessionsDirectory: dir, provider: 'dsh' });
+  assert.equal(res.available, true);
+  assert.equal(res.turns.length, 1);
+  assert.equal(res.turns[0]!.todoCreated, 2);
+  assert.equal(res.turns[0]!.todoUpdated, 1);
+  assert.equal(res.turns[0]!.todoClosed, 1);
+  const raw = JSON.stringify(res);
+  assert.ok(!raw.includes('Secret Task One') && !raw.includes('Private note'), 'telemetry must never leak timeline text');
+});

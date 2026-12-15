@@ -192,12 +192,14 @@ export interface FileRecord {
 export interface StepItem {
   title: string;
   status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string;
+  /** Optional completion/progress note (e.g. DSH `plugin:timeline/tree` task note). */
+  note?: string;
 }
 
-/** Latest checklist/todo snapshot recorded by the agent (e.g. `update_steps` or `todo/write`). */
+/** Latest checklist/todo snapshot recorded by the agent (e.g. `update_steps`, `todo/write`, or DSH `timeline/tree`). */
 export interface StepSnapshot {
   items: StepItem[];
-  source: 'update_steps' | 'todo/write';
+  source: 'update_steps' | 'todo/write' | 'timeline/tree';
   turn?: number;
   eventIndex?: number;
   timestamp?: string;
@@ -217,10 +219,17 @@ export interface TodoHistoryItem {
   transitions: string[];
   /** Whether this item is still present in the latest checklist snapshot. */
   inLatest: boolean;
+  /** Optional provider-recorded completion/progress note (e.g. from DSH Timeline task). */
+  note?: string;
+  /** Optional timeline tree id/title when projected from DSH Timeline. */
+  treeId?: string;
+  treeTitle?: string;
 }
 
-/** Session-wide todo milestone trajectory derived deterministically from todo/step snapshots. */
+/** Session-wide todo milestone trajectory derived deterministically from todo/step snapshots (or DSH Timeline trees). */
 export interface TodoTrajectory {
+  /** Which provider mechanism produced this trajectory (`timeline/tree` takes precedence over legacy `todo`). */
+  source?: 'timeline/tree' | 'todo';
   /** Distinct todo items observed across the entire session. */
   total: number;
   /** Final status breakdown across all distinct items. */
@@ -241,6 +250,81 @@ export interface TodoTrajectory {
   };
   /** Distinct todo items in order of first appearance. */
   items: TodoHistoryItem[];
+}
+
+export interface TimelineTask {
+  id: string;
+  parent?: string;
+  title: string;
+  description?: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed' | string;
+  done?: [number, number];
+  note?: string;
+  details?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  firstEventIndex?: number;
+  lastEventIndex?: number;
+  firstSeenAt?: string;
+  lastUpdatedAt?: string;
+  transitions?: string[];
+}
+
+export interface TimelineTree {
+  id: string;
+  title: string;
+  description?: string;
+  tasks: TimelineTask[];
+  createdAt?: string;
+  updatedAt?: string;
+  eventIndex?: number;
+  seq?: number;
+}
+
+export interface TimelineReportSummary {
+  progress: string[];
+  uncertainties: string[];
+  userActions: string[];
+}
+
+export interface TimelineReport {
+  id: string;
+  level: number;
+  start?: string;
+  end?: string;
+  children: string[];
+  source: string;
+  toolCount?: number;
+  covered?: number;
+  contextSeq?: number;
+  workMs?: number;
+  summary: TimelineReportSummary;
+  createdAt?: string;
+  eventIndex?: number;
+  seq?: number;
+}
+
+/** Provider-native timeline (e.g. DSH `plugin:timeline/tree` and `plugin:timeline/report`). */
+export interface SessionTimeline {
+  source: 'dsh:timeline';
+  trees: TimelineTree[];
+  reports: TimelineReport[];
+  /** Most recently updated tree id, used to determine `inLatest` when projecting `todos`. */
+  latestTreeId?: string;
+  /** Cumulative task-tree lifecycle counters recorded while parsing tree snapshots. */
+  treeEvents?: {
+    snapshots: number;
+    created: number;
+    updated: number;
+    closed: number;
+  };
+  /** Effective non-redundant reports (top-level rollups + uncovered tail reports), sorted chronologically. */
+  effectiveReports?: TimelineReport[];
+  /** Highest transcript `seq` covered by the latest effective report, when known. */
+  latestReportSeq?: number;
+  /** Number of events/turns after `latestReportSeq` (the last-mile gap before the next periodic report). */
+  tailEventsAfterReport?: number;
+  tailTurnsAfterReport?: number;
 }
 
 /** An observed outbound task delegation / subagent dispatch made during this session. */
@@ -293,6 +377,8 @@ export interface ProviderStats {
   steps?: StepSnapshot;
   /** Chronological provider-native todo/step snapshots (e.g. DSH `todo/write`), deduplicated on change. */
   stepSnapshots?: StepSnapshot[];
+  /** Provider-native timeline (DSH `plugin:timeline/tree` + `plugin:timeline/report`), when present. */
+  timeline?: SessionTimeline;
   /** Counts of anything else worth surfacing: images viewed, compactions… */
   extras: Record<string, number>;
 }
@@ -426,8 +512,10 @@ export interface SessionOverview {
   pitfalls: string[];
   /** Latest checklist/todo snapshot (`update_steps` / `todo/write`), when present. */
   steps?: StepSnapshot;
-  /** Full session-wide todo milestone trajectory, when present. */
+  /** Full session-wide todo milestone trajectory, when present (`timeline/tree` takes precedence over legacy todo). */
   todos?: TodoTrajectory;
+  /** Provider-native timeline (task trees and periodic/rollup reports), when present. */
+  timeline?: SessionTimeline;
   /** Outbound task delegations / subagent dispatches observed in this session. */
   delegations?: DelegationRecord[];
   /** Outbound cross-session messages observed in this session. */

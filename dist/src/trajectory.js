@@ -146,13 +146,51 @@ export function buildSessionTrajectory(session, options = {}) {
     const steps = overview.steps
         ? {
             ...overview.steps,
-            items: overview.steps.items.map((item) => ({ ...item, title: rd(item.title) })),
+            items: overview.steps.items.map((item) => ({
+                ...item,
+                title: rd(item.title),
+                ...(item.note ? { note: rd(item.note) } : {}),
+            })),
         }
         : undefined;
     const todos = overview.todos
         ? {
             ...overview.todos,
-            items: overview.todos.items.map((item) => ({ ...item, title: rd(item.title) })),
+            items: overview.todos.items.map((item) => ({
+                ...item,
+                title: rd(item.title),
+                ...(item.note ? { note: rd(item.note) } : {}),
+                ...(item.treeTitle ? { treeTitle: rd(item.treeTitle) } : {}),
+            })),
+        }
+        : undefined;
+    const redactReport = (report) => ({
+        ...report,
+        summary: {
+            progress: report.summary.progress.map(rd),
+            uncertainties: report.summary.uncertainties.map(rd),
+            userActions: report.summary.userActions.map(rd),
+        },
+    });
+    const timeline = overview.timeline
+        ? {
+            ...overview.timeline,
+            trees: overview.timeline.trees.map((tree) => ({
+                ...tree,
+                title: rd(tree.title),
+                ...(tree.description ? { description: rd(tree.description) } : {}),
+                tasks: tree.tasks.map((task) => ({
+                    ...task,
+                    title: rd(task.title),
+                    ...(task.description ? { description: rd(task.description) } : {}),
+                    ...(task.note ? { note: rd(task.note) } : {}),
+                    ...(task.details ? { details: rd(task.details) } : {}),
+                })),
+            })),
+            reports: overview.timeline.reports.map(redactReport),
+            ...(overview.timeline.effectiveReports
+                ? { effectiveReports: overview.timeline.effectiveReports.map(redactReport) }
+                : {}),
         }
         : undefined;
     const totalDelegations = overview.delegations?.length ?? 0;
@@ -194,6 +232,9 @@ export function buildSessionTrajectory(session, options = {}) {
         : view === 'brief'
             ? { user: 800, assistant: 600, files: 12, tools: 12, errors: 6 }
             : { user: 4000, assistant: 4000, files: 60, tools: 40, errors: 20 };
+    let timelineReportCap = view === 'handoff' ? 3 : view === 'brief' ? 8 : 50;
+    let timelineLineCap = view === 'handoff' ? 200 : view === 'brief' ? 280 : 600;
+    let timelineNoteCap = view === 'handoff' ? 140 : view === 'brief' ? 200 : 400;
     const buildTurns = (indices) => {
         let redactions = 0;
         const rdTurn = (value) => {
@@ -213,17 +254,64 @@ export function buildSessionTrajectory(session, options = {}) {
             lines.push('', `**${sessionBlock.title}**`);
         lines.push('', `- 工作区：${sessionBlock.workspace ?? '未知'}`, `- 时间：${sessionBlock.createdAt ?? '?'} → ${sessionBlock.updatedAt ?? '?'}`, `- 规模：${stats.totalTurns} 轮（收录 ${turns.length}）· ${stats.totalEvents} 事件 · ` +
             `文件 ${stats.filesChanged} · 命令 ${stats.commands} · 失败 ${stats.errors}`, ...(stats.models.length ? [`- 模型：${stats.models.join(', ')}`] : []), '', '## 目标', '', goalText || '（未能识别）', '');
+        if (timeline?.effectiveReports?.length && timelineReportCap > 0) {
+            const shown = timeline.effectiveReports.slice(-timelineReportCap);
+            const omitted = timeline.effectiveReports.length - shown.length;
+            lines.push(`## 时间轴报告（DSH 原生摘要 · ${timeline.effectiveReports.length} 段有效汇总）`, '', ...(omitted > 0 ? [`- …更早 ${omitted} 段报告已折叠`] : []));
+            for (const report of shown) {
+                const span = report.start || report.end
+                    ? `${report.start?.slice(11, 19) ?? '?'} → ${report.end?.slice(11, 19) ?? '?'}`
+                    : '';
+                const meta = [
+                    `L${report.level}`,
+                    ...(span ? [span] : []),
+                    ...(report.contextSeq !== undefined ? [`seq:${report.contextSeq}`] : []),
+                ].join(' · ');
+                lines.push(`### ${meta}`);
+                for (const item of report.summary.progress)
+                    lines.push(`- 进展：${oneLine(item, timelineLineCap)}`);
+                for (const item of report.summary.uncertainties)
+                    lines.push(`- 未决：${oneLine(item, timelineLineCap)}`);
+                for (const item of report.summary.userActions)
+                    lines.push(`- 待确认：${oneLine(item, timelineLineCap)}`);
+                lines.push('');
+            }
+            if (timeline.tailTurnsAfterReport && timeline.latestReportSeq !== undefined) {
+                lines.push(`> 末次时间轴报告截止 \`seq:${timeline.latestReportSeq}\`；其后仍有 ${timeline.tailTurnsAfterReport} 轮新活动，见下方轮次与产物。`, '');
+            }
+        }
         if (todos?.items.length) {
             const { total, counts, events, items } = todos;
-            const activeItems = items.filter((item) => item.inLatest || item.status === 'in_progress' || item.status === 'pending' || item.status === 'failed');
-            const doneEarlier = items.filter((item) => !activeItems.includes(item));
-            const maxDone = view === 'handoff' ? 6 : view === 'brief' ? 12 : 40;
-            const shownDone = doneEarlier.slice(-maxDone);
-            const omitted = doneEarlier.length - shownDone.length;
             const fmtSpan = (item) => item.firstTurn && item.lastTurn && item.firstTurn !== item.lastTurn
                 ? ` \`T${item.firstTurn}→T${item.lastTurn}\``
                 : (item.lastTurn ?? item.firstTurn ? ` \`T${item.lastTurn ?? item.firstTurn}\`` : '');
-            lines.push(`## 待办轨迹（共 ${total} 项 · 完成 ${counts.done} · 进行中 ${counts.in_progress} · 待办 ${counts.pending}｜新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '', ...(omitted > 0 ? [`- …更早已完成 ${omitted} 项`] : []), ...shownDone.map((item) => `- [${item.status}] ${oneLine(item.title, 120)}${fmtSpan(item)}`), ...activeItems.map((item) => `- [${item.status}] ${oneLine(item.title, 120)}${fmtSpan(item)}${item.inLatest ? '（当前）' : ''}`), '');
+            if (todos.source === 'timeline/tree' && timeline?.trees.length) {
+                lines.push(`## 任务时间轴（timeline/tree · 共 ${total} 项 · 完成 ${counts.done} · 进行中 ${counts.in_progress} · 待办 ${counts.pending}｜新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '');
+                const activeTrees = timeline.trees.filter((tree) => tree.tasks.length > 0);
+                const maxTrees = view === 'handoff' ? 3 : view === 'brief' ? 6 : 20;
+                const shownTrees = activeTrees.slice(-maxTrees);
+                const omittedTrees = activeTrees.length - shownTrees.length;
+                if (omittedTrees > 0)
+                    lines.push(`- …更早 ${omittedTrees} 棵任务树已折叠`, '');
+                for (const tree of shownTrees) {
+                    const treeItems = items.filter((item) => item.treeId === tree.id);
+                    const doneCount = treeItems.filter((item) => item.status === 'done').length;
+                    const isCurrent = tree.id === (timeline.latestTreeId ?? activeTrees.at(-1)?.id);
+                    lines.push(`### ${oneLine(tree.title, 100)}（${doneCount}/${treeItems.length} 完成${isCurrent ? ' · 当前' : ''}）`);
+                    for (const item of treeItems) {
+                        lines.push(`- [${item.status}] ${oneLine(item.title, 120)}${item.note ? ` — ${oneLine(item.note, timelineNoteCap)}` : ''}${fmtSpan(item)}`);
+                    }
+                    lines.push('');
+                }
+            }
+            else {
+                const activeItems = items.filter((item) => item.inLatest || item.status === 'in_progress' || item.status === 'pending' || item.status === 'failed');
+                const doneEarlier = items.filter((item) => !activeItems.includes(item));
+                const maxDone = view === 'handoff' ? 6 : view === 'brief' ? 12 : 40;
+                const shownDone = doneEarlier.slice(-maxDone);
+                const omitted = doneEarlier.length - shownDone.length;
+                lines.push(`## 待办轨迹（共 ${total} 项 · 完成 ${counts.done} · 进行中 ${counts.in_progress} · 待办 ${counts.pending}｜新建 ${events.created} · 推进 ${events.updated} · 关闭 ${events.closed}）`, '', ...(omitted > 0 ? [`- …更早已完成 ${omitted} 项`] : []), ...shownDone.map((item) => `- [${item.status}] ${oneLine(item.title, 120)}${fmtSpan(item)}`), ...activeItems.map((item) => `- [${item.status}] ${oneLine(item.title, 120)}${fmtSpan(item)}${item.inLatest ? '（当前）' : ''}`), '');
+            }
         }
         if (delegations?.length) {
             const shown = delegations.slice(-(view === 'handoff' ? 6 : view === 'brief' ? 10 : 30));
@@ -294,7 +382,10 @@ export function buildSessionTrajectory(session, options = {}) {
             caps.assistant > minCaps.assistant ||
             caps.files > minCaps.files ||
             caps.errors > minCaps.errors ||
-            goalText.length > 120;
+            goalText.length > 120 ||
+            timelineLineCap > 80 ||
+            timelineNoteCap > 60 ||
+            (Boolean(timeline?.effectiveReports?.length) && timelineReportCap > 1);
         if (canShrink) {
             caps = {
                 user: Math.max(minCaps.user, Math.floor(caps.user * 0.7)),
@@ -305,6 +396,13 @@ export function buildSessionTrajectory(session, options = {}) {
             };
             if (goalText.length > 120)
                 goalText = clip(goalText, Math.max(120, Math.floor(goalText.length * 0.7)));
+            if (timelineLineCap > 80)
+                timelineLineCap = Math.max(80, Math.floor(timelineLineCap * 0.7));
+            if (timelineNoteCap > 60)
+                timelineNoteCap = Math.max(60, Math.floor(timelineNoteCap * 0.7));
+            if (timeline?.effectiveReports?.length && timelineReportCap > 1) {
+                timelineReportCap = Math.max(1, timelineReportCap - 1);
+            }
         }
         else if (active.length > 1) {
             active = active.slice(0, -1);
@@ -336,6 +434,7 @@ export function buildSessionTrajectory(session, options = {}) {
         goal: goalText,
         ...(steps ? { steps } : {}),
         ...(todos ? { todos } : {}),
+        ...(timeline ? { timeline } : {}),
         ...(delegations ? { delegations } : {}),
         ...(messages ? { messages } : {}),
         ...(commits ? { commits } : {}),

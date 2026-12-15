@@ -3,7 +3,7 @@ import path from 'node:path';
 import { isInside } from './util/paths.js';
 import { oneLine } from './util/text.js';
 import { analyzableCommand, fileWrites, rawCommand, resolveWritePath } from './writes.js';
-import { turnNoAt, turnStarts } from './turns.js';
+import { summarizeTurns, turnNoAt, turnStarts } from './turns.js';
 import type {
   AsyncJob,
   CommandRecord,
@@ -13,10 +13,13 @@ import type {
   JobStatus,
   NormalizedSession,
   SessionMessageRecord,
+  SessionTimeline,
   StepItem,
+  TimelineReport,
   TodoHistoryItem,
   TodoTrajectory,
   TurnEvent,
+  TurnSummary,
 } from './types.js';
 
 const SSH_HOST = /\b[\w.-]+@((?:\d{1,3}(?:\.\d{1,3}){3})|(?:[\w-]+(?:\.[\w-]+)+))/;
@@ -262,13 +265,133 @@ function extractToolTodoSnapshot(event: TurnEvent): StepItem[] | undefined {
   return undefined;
 }
 
+const SEQ_NATIVE_ID = /^seq:(\d+)$/;
+
+/**
+ * Enriches provider-native timeline data (DSH `plugin:timeline/tree` and `plugin:timeline/report`)
+ * with non-redundant `effectiveReports` (top-level rollups + uncovered tail reports) and
+ * last-mile gap counts for events/turns occurring after the latest report's `contextSeq`.
+ */
+export function sessionTimeline(
+  session: NormalizedSession,
+  summaries?: TurnSummary[],
+): SessionTimeline | undefined {
+  const raw = session.stats.timeline;
+  if (!raw || (!raw.trees.length && !raw.reports.length)) return undefined;
+
+  const coveredIds = new Set<string>();
+  for (const report of raw.reports) {
+    for (const childId of report.children) coveredIds.add(childId);
+  }
+  const effectiveReports: TimelineReport[] = raw.reports
+    .filter((report) => !coveredIds.has(report.id))
+    .sort((a, b) => {
+      const ta = a.end ?? a.start ?? '';
+      const tb = b.end ?? b.start ?? '';
+      if (ta !== tb) return ta.localeCompare(tb);
+      return (a.contextSeq ?? a.seq ?? 0) - (b.contextSeq ?? b.seq ?? 0);
+    });
+
+  let latestReportSeq: number | undefined;
+  for (const report of effectiveReports) {
+    const seq = report.contextSeq ?? report.seq;
+    if (seq !== undefined && (latestReportSeq === undefined || seq > latestReportSeq)) {
+      latestReportSeq = seq;
+    }
+  }
+
+  let tailEventsAfterReport: number | undefined;
+  let tailTurnsAfterReport: number | undefined;
+  if (latestReportSeq !== undefined && session.turns.length) {
+    let firstTailIdx = -1;
+    for (let i = 0; i < session.turns.length; i++) {
+      const nativeId = session.turns[i]?.source?.nativeId;
+      const match = nativeId ? SEQ_NATIVE_ID.exec(nativeId) : undefined;
+      if (match && Number(match[1]) > latestReportSeq) {
+        firstTailIdx = i;
+        break;
+      }
+    }
+    if (firstTailIdx >= 0) {
+      tailEventsAfterReport = session.turns.length - firstTailIdx;
+      const turnList = summaries ?? summarizeTurns(session);
+      const tailTurns = turnList.filter((turn) => turn.events[1] >= firstTailIdx).length;
+      if (tailTurns > 0) tailTurnsAfterReport = tailTurns;
+    }
+  }
+
+  return {
+    ...raw,
+    ...(effectiveReports.length ? { effectiveReports } : {}),
+    ...(latestReportSeq !== undefined ? { latestReportSeq } : {}),
+    ...(tailEventsAfterReport !== undefined ? { tailEventsAfterReport } : {}),
+    ...(tailTurnsAfterReport !== undefined ? { tailTurnsAfterReport } : {}),
+  };
+}
+
 /**
  * Deterministic session-wide todo/step milestone trajectory across providers
- * (DSH ACP `update_steps`, native DSH `todo/write`, Claude `TodoWrite`, Codex `update_plan`).
+ * (DSH Timeline `plugin:timeline/tree` when present; otherwise DSH ACP `update_steps`,
+ * native DSH `todo/write`, Claude `TodoWrite`, Codex `update_plan`).
  * Deduplicates mirrored `todo/write` + `update_steps` snapshots within the same turn.
  */
 export function todoTrajectory(session: NormalizedSession): TodoTrajectory | undefined {
   const toTurn = turnOf(session);
+
+  // DSH official Timeline replaces legacy todo: when timeline trees exist, project them directly.
+  const timeline = session.stats.timeline;
+  const timelineTrees = timeline?.trees.filter((tree) => tree.tasks.length > 0) ?? [];
+  if (timeline && timelineTrees.length) {
+    const latestTreeId = timeline.latestTreeId ?? timelineTrees.at(-1)!.id;
+    const items: TodoHistoryItem[] = [];
+    for (const tree of timelineTrees) {
+      const inLatest = tree.id === latestTreeId;
+      for (const task of tree.tasks) {
+        const firstEventIndex = task.firstEventIndex ?? tree.eventIndex;
+        const lastEventIndex = task.lastEventIndex ?? tree.eventIndex;
+        const firstTurn = firstEventIndex !== undefined ? toTurn(firstEventIndex) || undefined : undefined;
+        const lastTurn = lastEventIndex !== undefined ? toTurn(lastEventIndex) || undefined : undefined;
+        items.push({
+          title: task.title,
+          status: task.status,
+          ...(firstTurn !== undefined ? { firstTurn } : {}),
+          ...(firstEventIndex !== undefined ? { firstEventIndex } : {}),
+          ...(task.firstSeenAt ?? task.createdAt ? { firstSeenAt: task.firstSeenAt ?? task.createdAt } : {}),
+          ...(lastTurn !== undefined ? { lastTurn } : {}),
+          ...(lastEventIndex !== undefined ? { lastEventIndex } : {}),
+          ...(task.lastUpdatedAt ?? task.updatedAt ? { lastUpdatedAt: task.lastUpdatedAt ?? task.updatedAt } : {}),
+          transitions: task.transitions?.length ? [...task.transitions] : [task.status],
+          inLatest,
+          ...(task.note ? { note: task.note } : {}),
+          treeId: tree.id,
+          treeTitle: tree.title,
+        });
+      }
+    }
+    const counts = { done: 0, in_progress: 0, pending: 0, skipped: 0, failed: 0, other: 0 };
+    for (const item of items) {
+      if (item.status === 'done') counts.done += 1;
+      else if (item.status === 'in_progress') counts.in_progress += 1;
+      else if (item.status === 'pending') counts.pending += 1;
+      else if (item.status === 'skipped') counts.skipped += 1;
+      else if (item.status === 'failed') counts.failed += 1;
+      else counts.other += 1;
+    }
+    const events = timeline.treeEvents ?? {
+      snapshots: timelineTrees.length,
+      created: items.length,
+      updated: 0,
+      closed: items.filter((item) => CLOSED_TODO.has(item.status)).length,
+    };
+    return {
+      source: 'timeline/tree',
+      total: items.length,
+      counts,
+      events,
+      items,
+    };
+  }
+
   const toolSnaps: RawTodoSnap[] = [];
   const toolTurns = new Set<number>();
 

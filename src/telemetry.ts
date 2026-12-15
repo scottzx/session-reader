@@ -831,6 +831,8 @@ async function extractDshTurns(
   const byNativeId = new Map<string, SessionTurnMetrics>();
   let activeTurn: SessionTurnMetrics | undefined;
   const prevTodos = new Map<string, string>();
+  const prevTimelineTrees = new Map<string, Map<string, string>>();
+  let hasTimelineTree = false;
   const countedAcpCalls = new Set<string>();
 
   const countAcpToolCall = (metric: SessionTurnMetrics | undefined, tool: unknown) => {
@@ -933,8 +935,26 @@ async function extractDshTurns(
         break;
       }
       case 'todo/write': {
+        // Timeline replaces legacy todo once present in the session.
+        if (hasTimelineTree) break;
         // Always fold into baseline even when no turn owns this event.
         const diff = diffTodoSnapshot(prevTodos, data.todos);
+        applyTodoCounts(targetTurn(data.turn), diff);
+        break;
+      }
+      case 'plugin:timeline/tree': {
+        const tree = data.tree && typeof data.tree === 'object' && !Array.isArray(data.tree)
+          ? data.tree as { id?: unknown; tasks?: unknown }
+          : undefined;
+        if (!tree || !Array.isArray(tree.tasks) || tree.tasks.length === 0) break;
+        hasTimelineTree = true;
+        const treeId = typeof tree.id === 'string' && tree.id.trim() ? tree.id.trim() : '__default__';
+        let treePrev = prevTimelineTrees.get(treeId);
+        if (!treePrev) {
+          treePrev = new Map<string, string>();
+          prevTimelineTrees.set(treeId, treePrev);
+        }
+        const diff = diffTodoSnapshot(treePrev, tree.tasks);
         applyTodoCounts(targetTurn(data.turn), diff);
         break;
       }

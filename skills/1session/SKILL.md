@@ -139,14 +139,17 @@ For session handoff, use `sessions.trajectory` with `view: "handoff"` (~8k chars
 turn 1 + tail 4 turns); use `"brief"` (24k) for review or `"full"` (120k) for
 distillation.
 
-For DSH sessions driving ACP agents (such as Antigravity), `1session` parses
-nested `acpTool` calls (and interrupted `assistant/attempt` stream chunks),
-file edits, command exit codes, the latest `update_steps` / `todo/write`
-checklist snapshot (`overview.steps`), the full session-wide deduplicated todo
-milestone trajectory (`todos`: totals, status counts, created/updated/closed
-events, and per-item history), outbound delegations (`delegations` with `jobId`),
-and cross-session messages (`messages` with `messageId`). Both `overview` and
-`sessions.trajectory` surface these deterministic facts with `T<n>·E<n>` handles.
+For DSH sessions (including ACP agents such as Antigravity), `1session` parses
+DSH official Timeline (`plugin:timeline/tree` task trees with completion notes
+and `plugin:timeline/report` hierarchical rollup summaries with `contextSeq`
+anchors and last-mile gap detection), nested `acpTool` calls (and interrupted
+`assistant/attempt` stream chunks), file edits, command exit codes, outbound
+delegations (`delegations` with `jobId`), and cross-session messages (`messages`
+with `messageId`). When a DSH session has Timeline task trees, `overview.steps`
+and `todos` seamlessly project from `timeline/tree` (taking precedence over
+legacy `todo/write` / `update_steps`); sessions without Timeline fall back to
+`update_steps` / `todo/write`. Both `overview` and `sessions.trajectory`
+surface these facts with `T<n>·E<n>` and `seq:<n>` handles.
 
 **Where sessions are not the best source.** When the question is about changes
 that actually landed in a repo — a changelog, "what shipped", who touched a file

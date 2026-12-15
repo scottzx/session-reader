@@ -374,3 +374,90 @@ test('buildSessionTrajectory handoff view keeps turn 1 plus the tail within an 8
   assert.deepEqual(handoff.turns.map((turn) => turn.no), [1, 27, 28, 29, 30]);
   assert.equal(handoff.truncated, true);
 });
+
+test('buildSessionTrajectory surfaces redacted DSH Timeline reports, task trees, last-mile gap, and obeys maxChars', () => {
+  const base = makeSession(4);
+  base.turns.forEach((turn, idx) => {
+    turn.source = { record: idx, block: 0, key: `k:${idx}`, checksum: `c:${idx}`, nativeId: `seq:${idx + 1}` };
+  });
+  base.stats.timeline = {
+    source: 'dsh:timeline',
+    latestTreeId: 'tree-main',
+    treeEvents: { snapshots: 2, created: 2, updated: 1, closed: 1 },
+    trees: [
+      {
+        id: 'tree-main',
+        title: 'Handoff Tree',
+        description: 'Deliver feature with token=sk-treeSecretValue1234567890',
+        tasks: [
+          {
+            id: 't1',
+            title: 'Implement parser',
+            status: 'done',
+            note: 'Completed using Bearer secretBearerToken999',
+            firstEventIndex: 0,
+            lastEventIndex: 4,
+            transitions: ['in_progress', 'done'],
+          },
+          {
+            id: 't2',
+            title: 'Ship release',
+            status: 'in_progress',
+            note: 'Pending final check',
+            firstEventIndex: 5,
+            lastEventIndex: 10,
+            transitions: ['pending', 'in_progress'],
+          },
+        ],
+      },
+    ],
+    reports: [
+      {
+        id: 'r0-covered',
+        level: 0,
+        start: '2026-12-15T08:00:00.000Z',
+        end: '2026-12-15T08:15:00.000Z',
+        children: [],
+        source: 'model',
+        contextSeq: 5,
+        summary: { progress: ['Covered child report should be hidden.'], uncertainties: [], userActions: [] },
+      },
+      {
+        id: 'r1-rollup',
+        level: 1,
+        start: '2026-12-15T08:00:00.000Z',
+        end: '2026-12-15T08:30:00.000Z',
+        children: ['r0-covered'],
+        source: 'model',
+        contextSeq: 10,
+        summary: {
+          progress: ['Verified parser with ghp_secretTimelineToken123456.'],
+          uncertainties: ['Waiting on integration test.'],
+          userActions: ['Approve release tag.'],
+        },
+      },
+    ],
+  };
+
+  const handoff = buildSessionTrajectory(base, { view: 'handoff' });
+  assert.equal(handoff.todos?.source, 'timeline/tree');
+  assert.equal(handoff.todos?.total, 2);
+  assert.deepEqual(handoff.timeline?.effectiveReports?.map((r) => r.id), ['r1-rollup']);
+  assert.equal(handoff.timeline?.latestReportSeq, 10);
+  assert.ok((handoff.timeline?.tailTurnsAfterReport ?? 0) >= 1, 'tail turns after seq:10 must be detected');
+
+  const serialized = JSON.stringify(handoff);
+  assert.ok(!serialized.includes('sk-treeSecretValue1234567890'), 'tree description secret must be redacted');
+  assert.ok(!serialized.includes('secretBearerToken999'), 'task note secret must be redacted');
+  assert.ok(!serialized.includes('ghp_secretTimelineToken123456'), 'report progress secret must be redacted');
+  assert.match(handoff.markdown, /## 时间轴报告（DSH 原生摘要/);
+  assert.match(handoff.markdown, /## 任务时间轴（timeline\/tree/);
+  assert.match(handoff.markdown, /末次时间轴报告截止 `seq:10`/);
+  assert.ok(!handoff.markdown.includes('Covered child report should be hidden'));
+  assert.ok(!handoff.markdown.includes('## 待办轨迹'));
+
+  const tight = buildSessionTrajectory(base, { view: 'handoff', maxChars: 600 });
+  assert.ok(tight.markdown.length <= 600, `tight markdown length ${tight.markdown.length} > 600`);
+  assert.equal(tight.charCount, tight.markdown.length);
+  assert.equal(tight.truncated, true);
+});
