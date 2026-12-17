@@ -121,6 +121,7 @@ npm run build && node dist/bin/1session.js <command>
 | `1session turn <session-id> <n> [--event k\|a-b\|a,b,c] [--json]` | **第 3 层**：默认读取用户与助手的可见正文、附工具目录；支持批量轮次、`--locator`、`--call`、`--artifact`、`--raw` 和游标分页 |
 | `1session digest <session-id> [--focus marketing\|review\|full] [--json]` | 单会话蒸馏：目标、改动文件、命令、关键节点 |
 | `1session trajectory <session-id> [--view brief\|full] [--max-chars n] [--max-turns n] [--no-redact] [--json]` | 确定性、脱敏、有界的轨迹视图（默认 `brief`）：目标、逐轮用户/助手要点、产物与失败教训，`markdown` 或 `--json` |
+| `1session summarize <session-id> [--scope final-answer] [--max-chars n] [--no-redact] [--json]` | 最后一个已完成轮次的最终 assistant 回答 → 有界、脱敏的 `session-notice-brief`（默认 500 字符，范围 80–2000） |
 | `1session workspace [path] [--since 24h] [--limit n] [--digest] [--focus f] [--json]` | **按 pwd 跨智能体聚合**（默认 `.`）；带 `--digest` 输出统一故事线 |
 | `1session jobs <id> [--json]` | 异步作业账本：状态 + **证据** + pid / host / log |
 | `1session commands <id> [--failed] [--host h] [--turn n] [--json]` | 命令账本：exit_code / 耗时 / cwd |
@@ -235,6 +236,47 @@ provider 已截断且没有旁路原文时会明确提示；索引和分页不�
 `readArtifact`。HTTP 使用 `/v1/sessions/<id>/content?turns=2-4`，或 `event=<locator>`、`call=<id>`、
 `artifact=<path>`；附 `raw=true` 可读原始事件记录。面向 agent 的 CLI / DSH 工具使用相同检索核心与游标协议。
 索引新增轮次区间与事件 / 调用索引，局部读取只加载所选范围；首次升级按现有缓存策略重建一次。
+
+### 最终答复摘要（`summarize`）
+
+`1session summarize <session-id> --scope final-answer --max-chars 500 --json` 为 A2A 完成通知等场景
+生成 `session-notice-brief`。它只读最后一个状态为 `completed` 的轮次，并取该轮最后一个非空
+assistant 事件作为最终答复；不扫描整段 transcript，不调用 LLM，不写 raw session 文件，也不改变
+`trajectory` / `digest` 的旧契约。`--scope` 目前只支持 `final-answer`（默认值）。`--max-chars`
+必须是 80–2000 的整数，默认 500；按 Unicode code points 计数，不拆 surrogate pair，优先切在
+句末、列表项或段落边界。默认用与 `trajectory` 相同的确定性凭据脱敏（含会话标题），
+`--no-redact` 关闭；脱敏先于截断。
+
+```json
+{
+  "schemaVersion": "1.0.0",
+  "kind": "session-notice-brief",
+  "session": { "provider": "dsh", "id": "<native-id>", "title": "…" },
+  "source": {
+    "scope": "final-answer",
+    "turn": 3,
+    "locator": "event:…",
+    "finishedAt": "2026-01-01T00:00:07.000Z",
+    "textSha256": "<未脱敏、未截断最终答复原文的 SHA-256>"
+  },
+  "summary": {
+    "format": "markdown",
+    "text": "…",
+    "charCount": 500,
+    "maxChars": 500,
+    "truncated": true
+  },
+  "redacted": true,
+  "redactionCount": 1
+}
+```
+
+`summary.charCount` 是 `summary.text` 的 code point 数；`source.locator` 是所选 assistant 事件的
+稳定 locator（provider 未提供时退回数字事件索引）；`source.finishedAt` 是轮次结束时间，未知时为
+`null`。失败时非零退出，stderr 含错误码：`SESSION_NOT_FOUND`、`NO_FINAL_ANSWER`（没有
+`completed` 轮次或该轮没有 assistant 回答）与 `SUMMARY_EMPTY`（最后一个 `completed` 轮次有
+assistant 事件但正文为空）。`completed` 只表示轮次收尾，不代表做成了；`nudged`、`unfinished`、
+`interrupted` 等状态不会被当成 `completed`。
 
 ### `--scope`：会话按路径子树取
 
@@ -375,6 +417,7 @@ import {
   aggregateWorkspaceSessions,
   searchSessions,
   buildOverview,
+  buildSessionSummary,
   summarizeTurns,
   turnDetail,
   eventDetail,
@@ -389,6 +432,7 @@ const story = await aggregateWorkspaceSessions(process.cwd(), { since: '24h' });
 const hits = await searchSessions('小红书', { workspace: process.cwd(), since: '24h', kinds: ['user'] });
 const session = await loadSession('01a0907c'); // 走索引；parseSession 直读源文件
 const overview = buildOverview(session);      // 第 1 层：overview.stats / overview.markdown
+const brief = buildSessionSummary(session);   // 有界、脱敏的 session-notice-brief（maxChars 默认 500）
 const turns = summarizeTurns(session);        // 第 2 层
 const detail = turnDetail(session, 3);        // 第 3 层
 const full = await eventDetail(session, 11);  // 第 3 层：未截断的单次工具输出

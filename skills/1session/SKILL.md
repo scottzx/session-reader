@@ -104,6 +104,7 @@ whole ladder by reflex:
 | "what happened in that session" (they named or you found one) | `overview` |
 | "find where we talked about X / which turn was that" | `turns` |
 | "what exactly did it do at step N" | `turn <n>`, then `--event k` |
+| "what was the final answer / what should a completion notice carry" | `summarize <id> --scope final-answer --max-chars 500 --json` |
 | "what did all the agents do in this project" | `workspace` |
 | "open a browser / web UI for sessions" (no DSH) | `web` |
 
@@ -197,9 +198,20 @@ Each rung narrows the evidence, so climb only as far as the question needs.
 1session overview 3ab9fe0e                   # layer 1: what that session did
 1session turns 3ab9fe0e                      # layer 2: turn-by-turn summary
 1session trajectory 3ab9fe0e                 # compact redacted trajectory (brief; --view full for more)
+1session summarize 3ab9fe0e --scope final-answer --max-chars 500 --json   # bounded, redacted final-answer brief
 1session turn 3ab9fe0e 9 --event 491         # layer 3: one tool call, untruncated
 1session turn 3ab9fe0e 9 --event 491-493     # …with its result and the verdict
 ```
+
+`summarize` is the narrow exception to "read the turn yourself": it returns only the last
+`completed` turn's final assistant answer as a deterministic, redacted
+`session-notice-brief` (no LLM, no raw-file write). `--max-chars` is 80–2000 and defaults
+to 500 code points; cuts prefer sentence/list boundaries and never split a surrogate pair.
+`--no-redact` disables the default credential scrub. Failures exit non-zero with
+`SESSION_NOT_FOUND`, `NO_FINAL_ANSWER`, or `SUMMARY_EMPTY` on stderr. A turn marked
+`nudged`, `unfinished`, `interrupted`, etc. is not `completed`; use `turns` / `turn` when
+you need to inspect why no final answer was found. `source.textSha256` hashes the
+unredacted, untruncated answer; `source.locator` drills back into that event.
 
 Event hits carry a turn/event handle and a stable `locator`; metadata and artifact
 hits belong to the session level. Each

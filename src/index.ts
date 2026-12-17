@@ -68,6 +68,18 @@ export {
   type SessionTrajectoryTurn,
   type TrajectoryView,
 } from './trajectory.js';
+export {
+  buildSessionSummary,
+  SessionSummaryError,
+  SUMMARY_DEFAULT_MAX_CHARS,
+  SUMMARY_MAX_MAX_CHARS,
+  SUMMARY_MIN_MAX_CHARS,
+  SUMMARY_SCOPE,
+  type BuildSessionSummaryOptions,
+  type SessionNoticeBrief,
+  type SessionSummaryErrorCode,
+  type SummaryScope,
+} from './summary.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
 export {

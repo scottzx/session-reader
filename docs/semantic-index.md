@@ -5,6 +5,26 @@
 CLI、DSH `history_search`、HTTP `/v1/search` 和 Web API `/api/session-reader/search`
 复用这层编排。Web 面板尚未增加模式切换控件；通过 API 明确指定模式。
 
+## 最终答复摘要（`summarize`，确定性只读入口）
+
+`1session summarize <session-id> --scope final-answer --max-chars 500 --json` 是独立的只读读取契约，
+不参与语义索引，也不调用模型。只取最后一个 `completed` 轮次中最后一个非空 assistant 事件作为最终
+答复，不读整段 transcript、不改 raw session、不改 `trajectory` / `digest` 的既有字段。
+
+- `--scope` 仅支持 `final-answer`（默认）；`--max-chars` 为 80–2000 的整数，默认 500；按 Unicode
+  code points 计数，不切 surrogate pair，优先落句末、列表项或段落边界。默认脱敏（含标题），
+  `--no-redact` 关闭；先脱敏再截断。
+- JSON 顶层：`schemaVersion`、`kind: "session-notice-brief"`、`session{provider,id,title}`、
+  `source{scope,turn,locator,finishedAt,textSha256}`、
+  `summary{format,text,charCount,maxChars,truncated}`、`redacted`、`redactionCount`。
+  `charCount` 是最终 `text` 的 code point 数；`locator` 为所选 assistant 事件的稳定 locator（缺失时
+  退回数字事件索引）；`finishedAt` 未知为 `null`；`textSha256` 是**未脱敏、未截断**最终答复原文的
+  SHA-256，可用于跨通知去重，而不是截断后文本的摘要。
+- 失败时非零退出，stderr 带错误码：`SESSION_NOT_FOUND`、`NO_FINAL_ANSWER`（无 `completed` 轮次或
+  该轮无 assistant 回答）、`SUMMARY_EMPTY`（有 assistant 事件但正文为空）。
+- `completed` 仅是轮次收尾状态，不代表任务做成；`nudged` / `unfinished` / `interrupted` 等状态不
+  会被当作 `completed`。因此不应把摘要当成整段会话检索的替代。
+
 ## 冷归档与检索范围（自 0.12.5 起）
 
 DSH 会话可被物理迁移到 `~/.dsh/sessions-archive/`（见 `docs/cold-archive.md`）。
