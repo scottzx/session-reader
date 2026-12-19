@@ -5,6 +5,7 @@ import { aggregateWorkspaceSessions } from '../src/aggregator.js';
 import { distillSession } from '../src/distiller.js';
 import { buildOverview } from '../src/overview.js';
 import { buildSessionTrajectory } from '../src/trajectory.js';
+import { buildSessionSummary, SessionSummaryError } from '../src/summary.js';
 import { readTurnDirectory, readTurns, readEvents, readOriginalRecords, readCall, readArtifact } from '../src/reader.js';
 import { commandLedger, displayPath, errorLedger, fileLedger, jobLedger } from '../src/ledger.js';
 import { listRecentSessions, loadSession } from '../src/resolver.js';
@@ -31,6 +32,9 @@ const USAGE = `1session — cross-agent session Read Plane
   1session digest <session-id> [--focus marketing|review|full] [--json]
   1session trajectory <session-id> [--view handoff|brief|full] [--max-chars <n>] [--max-turns <n>] [--no-redact] [--json]
                           脱敏有界的轨迹视图（handoff 紧凑接力 / brief 默认 / full 蒸馏；--no-redact 关闭脱敏）
+  1session summarize <session-id> [--scope final-answer] [--max-chars <n>] [--no-redact] [--json]
+                          最后一个已完成轮次的最终 assistant 回答 → 有界、脱敏的 session-notice-brief
+                          （--max-chars 80–2000，默认 500，按 Unicode code points）
   1session workspace [path] [--since 24h] [--limit <n>] [--digest] [--focus <f>] [--json]
   1session index [<session-id>] [--all] [--scope <path>|cwd|global] [--force] [--since 30d]  建立/刷新索引
   1session index build|status|forget --semantic [--model qwen3|embeddinggemma2] [--session <id>] [--global] [--json]
@@ -386,6 +390,44 @@ async function main() {
             print(json, trajectory, trajectory.markdown);
             break;
         }
+        case 'summarize': {
+            const id = positional[0];
+            if (!id)
+                throw new Error('missing <session-id>');
+            const scope = str(flags.scope);
+            if (scope !== undefined && scope !== 'final-answer')
+                throw new Error('--scope must be final-answer');
+            const maxChars = flags['max-chars'] === undefined ? undefined : num(flags['max-chars']);
+            if (flags['max-chars'] !== undefined &&
+                (maxChars === undefined || !Number.isInteger(maxChars) || maxChars < 80 || maxChars > 2000)) {
+                throw new Error('--max-chars must be an integer between 80 and 2000');
+            }
+            let session;
+            try {
+                session = await load(id);
+            }
+            catch (error) {
+                if (error instanceof Error && /session not found/i.test(error.message)) {
+                    throw new SessionSummaryError('SESSION_NOT_FOUND', error.message);
+                }
+                throw error;
+            }
+            const brief = buildSessionSummary(session, {
+                scope: 'final-answer',
+                ...(maxChars !== undefined ? { maxChars } : {}),
+                redact: flags['no-redact'] !== true,
+            });
+            print(json, brief, [
+                `${brief.session.provider}:${brief.session.id} · T${brief.source.turn} · ` +
+                    `${brief.summary.charCount}/${brief.summary.maxChars} 字符` +
+                    `${brief.summary.truncated ? '（已截断）' : ''}` +
+                    `${brief.redacted ? ` · 脱敏 ${brief.redactionCount} 处` : ' · 未脱敏'}`,
+                ...(brief.session.title ? [brief.session.title] : []),
+                '',
+                brief.summary.text,
+            ].join('\n'));
+            break;
+        }
         case 'workspace': {
             const target = canonicalizePath(positional[0] ?? '.');
             if (flags.digest === true || flags.focus) {
@@ -730,6 +772,7 @@ async function main() {
     }
 }
 main().catch((error) => {
-    console.error(`1session: ${error instanceof Error ? error.message : String(error)}`);
+    const code = error instanceof SessionSummaryError ? `[${error.code}] ` : '';
+    console.error(`1session: ${code}${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
 });

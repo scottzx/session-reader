@@ -187,6 +187,28 @@ session handoff; `brief` (24,000 / 40) targets routine review; `full` (120,000 /
 trajectory, outbound delegations, cross-session messages, git commits, sampled
 turns, deliverables, and pitfalls within `maxChars`.
 
+### `summarize <id> [--scope final-answer] [--max-chars n] [--no-redact] [--json]`
+
+Deterministic, credential-redacted `session-notice-brief` for A2A completion
+notices and similar upstream consumers. Reads only the last turn whose status is
+`completed`, and only its last non-empty assistant event as the final answer;
+never scans the whole transcript, calls a model, writes a raw session, or changes
+`trajectory`. `--scope` supports only `final-answer` (also the default).
+`--max-chars` is an integer 80–2000 (default 500), counted in Unicode code points;
+cuts prefer sentence, list-item or paragraph boundaries and never split a
+surrogate pair. Credential redaction (including the title) is on by default and
+runs before truncation; `--no-redact` turns it off.
+
+JSON: `schemaVersion`, `kind: "session-notice-brief"`,
+`session{provider,id,title}`, `source{scope,turn,locator,finishedAt,textSha256}`,
+`summary{format,text,charCount,maxChars,truncated}`, `redacted`, `redactionCount`.
+`source.textSha256` is the SHA-256 of the unredacted, untruncated answer;
+`source.locator` is the selected assistant event's stable locator (numeric event
+index fallback); `source.finishedAt` is `null` when the turn has no timestamp.
+Failures exit non-zero and put one of `SESSION_NOT_FOUND`, `NO_FINAL_ANSWER` or
+`SUMMARY_EMPTY` on stderr. Only `completed` turns count: `nudged`, `unfinished`,
+`interrupted`, `blocked`, `no_response` and `failed_tail` do not.
+
 ### `turns <id>`
 
 Layer 2. One line per turn: time, duration, event range, file/command/failure
@@ -285,13 +307,14 @@ import the library instead of shelling out repeatedly:
 import {
   listRecentSessions, findSessionsByWorkspace, loadSession, parseSession,
   distillSession, aggregateWorkspaceSessions, searchSessions,
-  buildOverview, summarizeTurns, turnDetail, eventDetail, eventDetails,
+  buildOverview, buildSessionSummary, summarizeTurns, turnDetail, eventDetail, eventDetails,
   turnStarts, turnNoAt,
 } from '@1agents/session-reader';
 
 const hits = await searchSessions('小红书', { workspace: process.cwd(), since: '24h', kinds: ['user'] });
 hits[0].matches[0].turn;                       // the T of the T·E handle
 const overview = buildOverview(await loadSession('01a0907c'));
+const brief = buildSessionSummary(await loadSession('01a0907c')); // session-notice-brief, maxChars 500
 const full = await eventDetail(session, 11);   // untruncated tool output
 const around = await eventDetails(session, '11-13');
 ```

@@ -1,6 +1,7 @@
 export { adapters, findResolvedByWorkspace, loadSession, findSessionsByWorkspace, listRecentSessions, listResolvedSessions, matchesArchive, parseSession, parseSince, resolveSession, } from './resolver.js';
 export { distillSession, editedFiles, shellCommand } from './distiller.js';
 export { buildSessionTrajectory, redactTrajectoryText, } from './trajectory.js';
+export { buildSessionSummary, SessionSummaryError, SUMMARY_DEFAULT_MAX_CHARS, SUMMARY_MAX_MAX_CHARS, SUMMARY_MIN_MAX_CHARS, SUMMARY_SCOPE, } from './summary.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
 export { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, sessionTimeline, todoTrajectory, } from './ledger.js';

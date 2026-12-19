@@ -2,6 +2,7 @@ export type { AgentProvider, BackgroundTask, DelegationRecord, DigestFocus, File
 export { adapters, findResolvedByWorkspace, loadSession, type LoadOptions, findSessionsByWorkspace, listRecentSessions, listResolvedSessions, matchesArchive, parseSession, parseSince, resolveSession, type ListOptions, type ResolvedSession, } from './resolver.js';
 export { distillSession, editedFiles, shellCommand } from './distiller.js';
 export { buildSessionTrajectory, redactTrajectoryText, type BuildTrajectoryOptions, type SessionTrajectory, type SessionTrajectoryTurn, type TrajectoryView, } from './trajectory.js';
+export { buildSessionSummary, SessionSummaryError, SUMMARY_DEFAULT_MAX_CHARS, SUMMARY_MAX_MAX_CHARS, SUMMARY_MIN_MAX_CHARS, SUMMARY_SCOPE, type BuildSessionSummaryOptions, type SessionNoticeBrief, type SessionSummaryErrorCode, type SummaryScope, } from './summary.js';
 export { buildOverview } from './overview.js';
 export { classifyUserTurn } from './classify.js';
 export { commandLedger, delegationLedger, displayPath, errorLedger, fileLedger, jobCounts, jobLedger, messageLedger, sessionTimeline, todoTrajectory, } from './ledger.js';
